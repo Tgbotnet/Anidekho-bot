@@ -112,9 +112,20 @@ def test_portrait_card_keeps_top_and_bottom_poster_content(tmp_path: Path):
         template_name="streaming",
     ) == str(output_path)
 
+    scale = min(
+        StreamingCardTemplate.POSTER_BOX_WIDTH / poster.width,
+        StreamingCardTemplate.POSTER_BOX_HEIGHT / poster.height,
+    )
+    poster_width = round(poster.width * scale)
+    poster_height = round(poster.height * scale)
+    poster_x = StreamingCardTemplate.POSTER_AREA_X + (
+        StreamingCardTemplate.POSTER_AREA_WIDTH // 2
+    ) - poster_width // 2
+    poster_y = (720 - poster_height) // 2
+    sample_x = poster_x + poster_width // 2
     with Image.open(output_path) as card:
-        top = card.convert("RGB").getpixel((1000, 8))
-        bottom = card.convert("RGB").getpixel((1000, 711))
+        top = card.convert("RGB").getpixel((sample_x, poster_y + 6))
+        bottom = card.convert("RGB").getpixel((sample_x, poster_y + poster_height - 7))
     assert top[0] > top[2] * 1.5
     assert bottom[2] > bottom[0] * 1.5
 
@@ -177,28 +188,25 @@ def test_portrait_video_thumbnail_preserves_full_source_edges(tmp_path: Path):
     assert bottom[2] > bottom[0] * 1.5
 
 
-def test_thumbnail_layout_reserves_more_space_for_poster_art():
-    assert StreamingCardTemplate.TEXT_AREA_RATIO == 0.45
-    assert StreamingCardTemplate.POSTER_AREA_RATIO == 0.55
-    assert StreamingCardTemplate.TEXT_AREA_WIDTH == 576
-    assert StreamingCardTemplate.BLUR_AREA_RATIO == 0.28
-    assert StreamingCardTemplate.BLUR_AREA_WIDTH == 358
-    portrait_width = int(720 * 460 / 609)
-    assert portrait_width > StreamingCardTemplate.BLUR_AREA_WIDTH
-    poster_x = StreamingCardTemplate.POSTER_AREA_X + (
-        StreamingCardTemplate.POSTER_AREA_WIDTH - portrait_width
-    ) // 2
-    assert poster_x == 656
-    assert poster_x + portrait_width < 1280
+def test_thumbnail_layout_reserves_an_open_copy_rail_and_inset_poster():
+    assert StreamingCardTemplate.TEXT_AREA_RATIO == 0.58
+    assert StreamingCardTemplate.POSTER_AREA_RATIO == 0.42
+    assert StreamingCardTemplate.TEXT_AREA_WIDTH == 742
+    assert StreamingCardTemplate.BLUR_AREA_RATIO == 1.0
+    assert StreamingCardTemplate.BLUR_AREA_WIDTH == 1280
+    assert StreamingCardTemplate.POSTER_BOX_WIDTH == 448
+    assert StreamingCardTemplate.POSTER_BOX_HEIGHT == 640
+    assert StreamingCardTemplate.POSTER_BOX_X == 787
+    assert StreamingCardTemplate.POSTER_BOX_X + StreamingCardTemplate.POSTER_BOX_WIDTH < 1280
     assert StreamingCardTemplate.RAIL_X + StreamingCardTemplate.RAIL_W <= StreamingCardTemplate.TEXT_AREA_WIDTH
-    assert StreamingCardTemplate.ART_BOX_RATIO == 0.55
-    assert StreamingCardTemplate.TITLE_BASE_SIZE == 60
-    assert StreamingCardTemplate.EPISODE_COUNT_SIZE == 25
-    assert StreamingCardTemplate.EPISODE_CHIP_HEIGHT == 44
-    assert StreamingCardTemplate.SYNOPSIS_MAX_LINES == 2
+    assert StreamingCardTemplate.ART_BOX_RATIO == 0.35
+    assert StreamingCardTemplate.TITLE_BASE_SIZE == 58
+    assert StreamingCardTemplate.EPISODE_COUNT_SIZE == 21
+    assert StreamingCardTemplate.EPISODE_CHIP_HEIGHT == 0
+    assert StreamingCardTemplate.SYNOPSIS_MAX_LINES == 3
 
 
-def test_title_fits_completely_in_the_45_percent_text_area():
+def test_title_fits_completely_in_the_available_copy_rail():
     title = "THE COLD SATO-SAN IS ONLY SWEET TO ME"
     draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     lines, font, _ = _wrap_and_fit_title(
@@ -214,15 +222,15 @@ def test_title_fits_completely_in_the_45_percent_text_area():
     assert font.size >= 40
 
 
-def test_portrait_blur_fades_well_before_the_sharp_poster():
-    blur_end = StreamingCardTemplate.BLUR_AREA_WIDTH
-    mask = _horizontal_fade_mask((800, 10), fade_start=blur_end - 180, fade_end=blur_end)
+def test_shared_horizontal_fade_is_smooth_and_fully_transparent_at_the_end():
+    fade_start, fade_end = 220, 580
+    mask = _horizontal_fade_mask((800, 10), fade_start=fade_start, fade_end=fade_end)
 
-    assert mask.getpixel((blur_end - 181, 5)) == 255
-    assert mask.getpixel((blur_end - 180, 5)) == 255
-    assert 120 <= mask.getpixel((blur_end - 90, 5)) <= 130
-    assert mask.getpixel((blur_end, 5)) == 0
-    assert mask.getpixel((StreamingCardTemplate.TEXT_AREA_WIDTH, 5)) == 0
+    assert mask.getpixel((fade_start - 1, 5)) == 255
+    assert mask.getpixel((fade_start, 5)) == 255
+    assert 120 <= mask.getpixel(((fade_start + fade_end) // 2, 5)) <= 135
+    assert mask.getpixel((fade_end, 5)) == 0
+    assert mask.getpixel((799, 5)) == 0
 
 
 def test_cinematic_effect_layers_apply_grade_vignette_and_repeatable_particles():
