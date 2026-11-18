@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 import cloudscraper
 import requests
 
+from utils.proxy import configure_requests_session, create_scraper
 from utils.anilist import is_valid_poster_url
 from utils.anime_match import is_confident_match, matches_season, normalize_quality, parse_size_mb, is_4k_satisfying
 
@@ -17,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def _get_scraper() -> cloudscraper.CloudScraper:
-    return cloudscraper.create_scraper(
+    return create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
     )
 
@@ -809,7 +810,7 @@ class DeadToonsExtractor:
         if not alias:
             return None
 
-        sess = requests.Session()
+        sess = configure_requests_session(requests.Session())
         sess.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

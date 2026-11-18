@@ -11,6 +11,8 @@ import aiohttp
 from .config import ai_config
 from .tools import TOOL_DEFINITIONS, execute_tool_call
 
+from utils.proxy import aiohttp_proxy_kwargs
+
 log = logging.getLogger(__name__)
 
 def get_system_prompt(facts: list[dict] | None = None) -> str:
@@ -240,7 +242,7 @@ class AIAgent:
                     payload["tool_choice"] = "auto"
 
                 try:
-                    async with session.post(endpoint, json=payload, headers=headers) as resp:
+                    async with session.post(endpoint, json=payload, headers=headers, **aiohttp_proxy_kwargs(endpoint)) as resp:
                         if resp.status != 200:
                             err_text = await resp.text()
                             log.warning("AI provider error HTTP %d: %s", resp.status, err_text[:300])
@@ -347,7 +349,7 @@ class AIAgent:
                         ),
                     }],
                 }
-                async with session.post(endpoint, json=final_payload, headers=headers) as resp:
+                async with session.post(endpoint, json=final_payload, headers=headers, **aiohttp_proxy_kwargs(endpoint)) as resp:
                     if resp.status == 200:
                         synth_data = await resp.json()
                         synth_choices = synth_data.get("choices", [])

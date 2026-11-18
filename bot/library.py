@@ -9,6 +9,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import aiohttp
+from utils.proxy import aiohttp_proxy_kwargs
 from bot.telegram import Client, enums
 from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -29,7 +30,7 @@ async def _download_poster(url: str) -> str | None:
             "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
         }
         async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15), **aiohttp_proxy_kwargs(url)) as resp:
                 if resp.status != 200:
                     log.warning("Poster download failed: HTTP %d for %s", resp.status, url[:80])
                     return None

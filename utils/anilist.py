@@ -8,6 +8,8 @@ from typing import Any
 
 import aiohttp
 
+from utils.proxy import aiohttp_proxy_kwargs
+
 log = logging.getLogger(__name__)
 
 ANILIST_API_URL = "https://graphql.anilist.co"
@@ -200,7 +202,7 @@ async def get_anilist_poster(title_or_slug: str) -> str | None:
                     "variables": {"search": cand},
                 }
                 try:
-                    async with session.post(ANILIST_API_URL, json=payload, headers=headers) as resp:
+                    async with session.post(ANILIST_API_URL, json=payload, headers=headers, **aiohttp_proxy_kwargs(ANILIST_API_URL)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             media = data.get("data", {}).get("Media")
@@ -262,7 +264,7 @@ async def get_anilist_metadata(title_or_slug: str) -> dict[str, Any] | None:
                     "variables": {"search": cand},
                 }
                 try:
-                    async with session.post(ANILIST_API_URL, json=payload, headers=headers) as resp:
+                    async with session.post(ANILIST_API_URL, json=payload, headers=headers, **aiohttp_proxy_kwargs(ANILIST_API_URL)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             media = data.get("data", {}).get("Media")
@@ -298,6 +300,7 @@ async def _image_width(session: Any, url: str) -> int:
             url,
             headers={"Range": "bytes=0-65535", "User-Agent": "AnimeDekhoBot/2.0"},
             timeout=aiohttp.ClientTimeout(total=8),
+            **aiohttp_proxy_kwargs(url),
         ) as resp:
             if resp.status not in (200, 206):
                 return 0
@@ -356,7 +359,8 @@ async def get_tmdb_poster(title_or_slug: str) -> tuple[str | None, int]:
                     try:
                         params = {"api_key": api_key, "query": cand, "include_adult": "false"}
                         async with session.get(
-                            f"{TMDB_API_URL}/{endpoint}", params=params, headers=headers
+                            f"{TMDB_API_URL}/{endpoint}", params=params, headers=headers,
+                            **aiohttp_proxy_kwargs(f"{TMDB_API_URL}/{endpoint}"),
                         ) as resp:
                             if resp.status == 401:
                                 log.warning("TMDB rejected the API key (401)")

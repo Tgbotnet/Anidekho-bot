@@ -39,12 +39,13 @@ from urllib.parse import quote_plus
 
 import cloudscraper
 from bs4 import BeautifulSoup
+from utils.proxy import create_scraper
 
 log = logging.getLogger(__name__)
 
 
 def _get_scraper() -> cloudscraper.CloudScraper:
-    return cloudscraper.create_scraper(
+    return create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
     )
 

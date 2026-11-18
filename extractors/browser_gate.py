@@ -39,6 +39,8 @@ import logging
 import os
 import re
 
+from utils.proxy import playwright_proxy
+
 log = logging.getLogger(__name__)
 
 #: Server-side gate timer. Verification is rejected before this elapses
@@ -93,6 +95,9 @@ class _BrowserGate:
         # usually just fails closed (caller keeps the gated response).
         has_display = bool(os.environ.get("DISPLAY"))
         launch_args = {"args": _CHROMIUM_ARGS, "headless": not has_display}
+        proxy = playwright_proxy()
+        if proxy:
+            launch_args["proxy"] = proxy
         self._browser = await self._pw.chromium.launch(**launch_args)
         self._context = await self._browser.new_context(
             user_agent=_UA,
@@ -300,7 +305,11 @@ def unlock_mediator_sync(mediator_url: str, *, referer: str = "",
     try:
         with sync_playwright() as pw:
             has_display = bool(os.environ.get("DISPLAY"))
-            browser = pw.chromium.launch(headless=not has_display, args=_CHROMIUM_ARGS)
+            launch_args = {"headless": not has_display, "args": _CHROMIUM_ARGS}
+            proxy = playwright_proxy()
+            if proxy:
+                launch_args["proxy"] = proxy
+            browser = pw.chromium.launch(**launch_args)
             try:
                 ctx = browser.new_context(user_agent=_UA,
                                           viewport={"width": 1366, "height": 768},

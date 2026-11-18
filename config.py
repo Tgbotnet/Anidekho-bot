@@ -181,7 +181,11 @@ class Config:
     AI_MODEL = os.environ.get("AI_MODEL", "gpt-4o")
     AI_ENABLED = os.environ.get("AI_ENABLED", "true").lower() in ("true", "1", "yes", "on")
 
-    # ── Downloader & Streaming Servers ────────────────────────────────────
+    # ── Proxy Support ─────────────────────────────────────────────────────
+    # Optional authenticated HTTP(S) proxy, e.g. http://user:pass@host:8080
+    PROXY_URL = os.environ.get("PROXY_URL", "").strip()
+
+    # ── Downloader & Streaming Servers ───────────────────────────────────��
     PREFERRED_SERVERS = [
         "VidStream", "Omega", "VidSrc", "Vidmoly", "StreamWish", "FileMoon", "VidCloud", "Strmup", "HydraX"
     ]

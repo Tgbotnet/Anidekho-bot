@@ -4,6 +4,9 @@ import { PORT } from './config/server';
 
 import cors from './middleware/cors';
 import routes from './routes';
+import { configureProxy } from './config/proxy';
+
+configureProxy();
 
 const app = express();
 

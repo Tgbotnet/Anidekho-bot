@@ -44,6 +44,7 @@
 + 🖼️  Auto-generates full-bleed 1280×720 anime cards (own logo + handle)
 + 🎞️  Downloads multi-quality streams — 480p → 720p → 1080p → 4K
 + 🎚️  Multi-source resolver — AnimeDekho-first default, switchable live via /source
++ 🌐  Optional authenticated HTTP(S) proxy across sources & download engines
 + 🩺  Per-stage diagnostics & health probes on every download
 + 📚  Maintains one beautiful master post per anime (updates in-place)
 + 🔔  Fans get notified in a tidy thread — channels stay clean
@@ -359,6 +360,8 @@ cp .env.example .env
 | `DEFAULT_ANIME_THUMB` / `DEFAULT_MOVIE_THUMB` | Fallback posters              | Unsplash URLs|
 | `ENABLE_CUSTOM_EMOJI`   | Render Telegram Premium custom emojis                  | `false`      |
 | `AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL` / `AI_ENABLED` | Autonomous AI agent tuning | `gpt-4o` |
+| `PROXY_URL`          | Optional HTTP(S) proxy: `http://username:password@host:port` | — |
+| `NO_PROXY`           | Comma-separated hosts that bypass the proxy                | local Docker hosts |
 | `LOG_LEVEL`             | `DEBUG` · `INFO` · `WARNING` · `ERROR`                 | `INFO`       |
 
 </details>
@@ -384,6 +387,28 @@ docker compose up -d --build
 ```
 
 Ships with the **VidStream API sidecar** wired in automatically. `ffmpeg` + `N_m3u8DL-RE` are baked into the image.
+
+#### 🌐 Optional authenticated proxy
+
+Put this in `.env` **without quotes** (replace the example credentials and address):
+
+```dotenv
+PROXY_URL=http://username:password@proxy.example.com:8080
+NO_PROXY=localhost,127.0.0.1,::1,mongo,vidstream-api
+```
+
+Then build/recreate both containers so the new environment is loaded:
+
+```bash
+docker compose up -d --build
+```
+
+Docker Compose passes the proxy to the bot and VidStream sidecar automatically. It covers source scrapers, CloudScraper, aiohttp/requests, AniList/TMDB metadata, AI providers, Playwright gate unlocks, direct downloads, aria2c, FFmpeg, and N_m3u8DL-RE. `NO_PROXY` keeps MongoDB and the local sidecar direct; add other bypass hosts as a comma-separated list.
+
+- Use `http://proxy-host:8080` when no authentication is required.
+- Percent-encode reserved URL characters in credentials (for example, `@` becomes `%40`). Never commit `.env`; it is git-ignored.
+- `PROXY_URL` applies to **HTTP(S) application traffic only**. Telegram's MTProto transport and MongoDB's native protocol do not use an HTTP forward proxy.
+- Startup logs show a credential-free proxy endpoint. Verify with `docker compose logs bot | grep 'HTTP(S) proxy enabled'`.
 
 </details>
 
@@ -462,6 +487,7 @@ python main.py
 | `ServerSelectionTimeoutError` | MongoDB connection timed out / blocked | In MongoDB Atlas, navigate to **Network Access** &rarr; **Add IP Address** &rarr; select **Allow Access from Anywhere (`0.0.0.0/0`)**. Verify your username and password in `MONGO_URI`. |
 | `Telegram API FLOOD_WAIT` | Rate limit imposed by Telegram servers | The bot has built-in exponential backoff. Wait out the cooldown period; avoid bulk-spamming buttons rapidly. |
 | `Audio missing / dropped in download` | Stream has separate audio tracks | Ensure FFmpeg 5.0+ is installed (`-map 0:a?` copies all tracks). For HLS multi-audio, ensure `N_m3u8DL-RE` is installed. |
+| `PROXY_URL is ignored`    | Proxy was added without recreating the container, or target is in `NO_PROXY` | Confirm the URL in `.env`, run `docker compose up -d --force-recreate bot vidstream-api`, and inspect the credential-free startup log. |
 | `ModuleNotFoundError` | Dependencies installed in different environment | Ensure your virtual environment is active (`(venv)` indicator in terminal) before running `pip install -r requirements.txt`. |
 
 </details>

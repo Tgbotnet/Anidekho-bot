@@ -1,3 +1,11 @@
+x-proxy-environment: &proxy-environment
+  HTTP_PROXY: "${PROXY_URL:-}"
+  HTTPS_PROXY: "${PROXY_URL:-}"
+  http_proxy: "${PROXY_URL:-}"
+  https_proxy: "${PROXY_URL:-}"
+  NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1,mongo,vidstream-api}"
+  no_proxy: "${NO_PROXY:-localhost,127.0.0.1,::1,mongo,vidstream-api}"
+
 services:
   mongo:
     image: mongo:7
@@ -28,7 +36,8 @@ services:
         condition: service_started
         required: false
     environment:
-      - VIDSTREAM_API_URL=http://127.0.0.1:4030
+      <<: *proxy-environment
+      VIDSTREAM_API_URL: http://127.0.0.1:4030
 
   vidstream-api:
     build: ./vidstream-api
@@ -37,6 +46,9 @@ services:
     # Host network so the bot reaches it via 127.0.0.1:4030 (no Docker DNS
     # in host mode) and so it can fetch upstream streams.
     network_mode: host
+    env_file: .env
+    environment:
+      <<: *proxy-environment
     expose:
       - "4030"
 

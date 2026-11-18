@@ -20,8 +20,8 @@ BASE_URL = "https://www.animedubhindi.link"
 
 
 def _get_scraper():
-    import cloudscraper
-    return cloudscraper.create_scraper(
+    from utils.proxy import create_scraper
+    return create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
     )
 

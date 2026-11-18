@@ -172,8 +172,8 @@ async def _fetch_public(url: str) -> tuple[str, str]:
 
     # Cloudflare fallback: sync cloudscraper in an executor (bounded).
     def _cs() -> tuple[str, str]:
-        import cloudscraper
-        sess = cloudscraper.create_scraper()
+        from utils.proxy import create_scraper
+        sess = create_scraper()
         r = sess.get(url, timeout=20, allow_redirects=True)
         return str(r.url), r.text or ""
 

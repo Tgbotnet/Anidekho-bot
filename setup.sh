@@ -43,7 +43,7 @@ read -p "Enter API_HASH (from my.telegram.org): " API_HASH
 read -p "Enter BOT_TOKEN (from @BotFather): " BOT_TOKEN
 read -p "Enter OWNER_ID (your Telegram user ID): " OWNER_ID
 read -p "Enter MAIN_CHANNEL (channel ID, e.g. -1001234567890, or press Enter to skip): " MAIN_CHANNEL
-read -p "Enter LOG_CHANNEL (channel ID, or press Enter to skip): " LOG_CHANNEL
+read -p "Enter HTTP(S) proxy URL (optional, press Enter to skip): " PROXY_URL
 
 # MongoDB runs in Docker, so use internal hostname
 MONGO_URI="mongodb://mongo:27017/animedekho"
@@ -57,6 +57,8 @@ OWNER_ID=${OWNER_ID}
 MONGO_URI=${MONGO_URI}
 MAIN_CHANNEL=${MAIN_CHANNEL:-0}
 LOG_CHANNEL=${LOG_CHANNEL:-0}
+PROXY_URL=${PROXY_URL}
+NO_PROXY=localhost,127.0.0.1,::1,mongo,vidstream-api
 LOG_LEVEL=INFO
 EOF
 

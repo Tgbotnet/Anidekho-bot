@@ -24,6 +24,7 @@ import os
 import re
 import time
 from urllib.parse import urlparse
+from utils.proxy import aiohttp_proxy_kwargs, requests_proxies
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate
             continue
         try:
             r = requests.get(origin, timeout=_TIMEOUT, allow_redirects=True,
-                             headers={"User-Agent": ua})
+                             headers={"User-Agent": ua}, proxies=requests_proxies(origin))
             final = _norm_origin(r.url) or origin
             if r.status_code == 200 and not _is_parked(r.url, r.text):
                 if validate is not None and not validate(r.text, r.url):
@@ -167,7 +168,7 @@ async def resolve_base_async(key: str, candidates: list[str] | None = None, *, v
                     continue
                 try:
                     async with sess.get(origin, headers={"User-Agent": ua},
-                                        allow_redirects=True) as r:
+                                        allow_redirects=True, **aiohttp_proxy_kwargs(origin)) as r:
                         body = await r.text(errors="ignore")
                         final = _norm_origin(str(r.url)) or origin
                         if r.status == 200 and not _is_parked(str(r.url), body):

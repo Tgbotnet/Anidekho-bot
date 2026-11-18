@@ -1077,7 +1077,8 @@ async def _bypass_shrinkme(url: str, http_client) -> str | None:
 
             def _sync_direct_mrproblogger():
                 import requests
-                sess = requests.Session()
+                from utils.proxy import configure_requests_session
+                sess = configure_requests_session(requests.Session())
                 sess.headers.update({
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -1292,9 +1293,9 @@ async def _bypass_codedew(url: str, http_client) -> str | None:
     """
     try:
         import asyncio
-        import cloudscraper
+        from utils.proxy import create_scraper
         from bs4 import BeautifulSoup
-        s = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+        s = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
 
         loop = asyncio.get_running_loop()
 

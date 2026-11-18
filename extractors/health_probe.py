@@ -19,6 +19,7 @@ import logging
 import time
 
 import aiohttp
+from utils.proxy import aiohttp_proxy_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -179,7 +180,7 @@ async def probe_url_health(url: str, referer: str = "") -> dict:
     t0 = time.perf_counter()
     try:
         async with aiohttp.ClientSession(timeout=_PROBE_TIMEOUT, headers=headers) as sess:
-            async with sess.get(url, allow_redirects=True) as resp:
+            async with sess.get(url, allow_redirects=True, **aiohttp_proxy_kwargs(url)) as resp:
                 res["status"] = resp.status
                 if resp.status == 429:
                     note_host_throttled(url)

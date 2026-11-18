@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
+from utils.proxy import aiohttp_proxy_kwargs, get_proxy_url, proxy_environment, should_bypass_proxy
 from bot.telegram import Client, enums
 from bot.telegram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -473,6 +474,8 @@ async def aria2c_download(
     ]
     if referer:
         cmd.extend(["--header", f"Referer: {referer}"])
+    if get_proxy_url() and not should_bypass_proxy(url):
+        cmd.extend(["--all-proxy", get_proxy_url()])
 
     cmd.append(url)
     log.info("Starting aria2c parallel download (16 connections): %s -> %s", url[:80], save_name)
@@ -485,6 +488,7 @@ async def aria2c_download(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env=proxy_environment(),
         )
         download_job_manager.attach_subprocess(job_id, proc)
 
@@ -576,7 +580,7 @@ async def direct_http_download(
     try:
         timeout = aiohttp.ClientTimeout(total=1800, connect=30, sock_read=60)
         async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            async with session.get(url, read_bufsize=2 * 1024 * 1024) as resp:
+            async with session.get(url, read_bufsize=2 * 1024 * 1024, **aiohttp_proxy_kwargs(url)) as resp:
                 if resp.status not in (200, 206):
                     log.warning("Direct HTTP download failed with status %d", resp.status)
                     return False
@@ -696,7 +700,9 @@ async def n_m3u8dl_re_download(
                     pass
 
         cmd = [
-            "N_m3u8DL-RE", target_url,
+            "N_m3u8DL-RE",
+            *(["--custom-proxy", get_proxy_url()] if get_proxy_url() and not should_bypass_proxy(target_url) else []),
+            target_url,
             "--save-dir", save_dir, "--save-name", stem,
             "--tmp-dir", str(job_temp_dir),
             "--del-after-done",
@@ -723,7 +729,7 @@ async def n_m3u8dl_re_download(
             # filter as the only selector.
             cmd.extend(["--select-video", f"res=.*{height}.*:for=best"] if height else ["--auto-select"])
 
-        env = os.environ.copy()
+        env = proxy_environment()
         env["TERM"] = "xterm"
         env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
         env["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "1"
@@ -905,6 +911,7 @@ async def _run_ffmpeg(
         *cmd,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
+        env=proxy_environment(),
     )
     download_job_manager.attach_process(job_id, proc)
     download_job_manager.attach_temp_file(job_id, output_path)
@@ -1004,7 +1011,10 @@ async def ffmpeg_download(
     log.info("FFmpeg fallback download: url=%s quality=%s", stream_url[:120], quality)
     origin = referer or _get_origin(stream_url)
     headers = f"Referer: {origin}/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n"
-    remux = ["-i", stream_url, "-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
+    remux = [
+        *(["-http_proxy", get_proxy_url()] if get_proxy_url() and not should_bypass_proxy(stream_url) else []),
+        "-i", stream_url, "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+    ]
 
     # Attempt 1: HLS/TS carries AAC, which needs `aac_adtstoasc` to be
     # stream-copied into a progressive MP4.
@@ -1087,7 +1097,7 @@ async def resolve_m3u8_variant(master_url: str, target_quality: str, referer: st
             "Referer": referer or _get_origin(master_url) + "/",
         }
         async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(master_url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+            async with session.get(master_url, timeout=aiohttp.ClientTimeout(total=8), **aiohttp_proxy_kwargs(master_url)) as resp:
                 if resp.status != 200:
                     return master_url
                 text = await resp.text()

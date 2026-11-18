@@ -17,6 +17,7 @@ from urllib.parse import urljoin
 
 import aiohttp
 import cloudscraper
+from utils.proxy import aiohttp_proxy_kwargs, create_scraper
 
 log = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ class HTTPClient:
                 timeout=DEFAULT_TIMEOUT,
             )
             if self._cloudscraper is None:
-                self._cloudscraper = cloudscraper.create_scraper()
+                self._cloudscraper = create_scraper()
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Get or recreate an active aiohttp session thread-safely."""
@@ -146,7 +147,7 @@ class HTTPClient:
                     timeout=DEFAULT_TIMEOUT,
                 )
             if self._cloudscraper is None:
-                self._cloudscraper = cloudscraper.create_scraper()
+                self._cloudscraper = create_scraper()
             return self._session
 
     async def close(self) -> None:
@@ -246,7 +247,7 @@ class HTTPClient:
 
             # Recreate scraper if needed (fresh challenge cookies)
             if self._cloudscraper is None:
-                self._cloudscraper = cloudscraper.create_scraper()
+                self._cloudscraper = create_scraper()
 
             if method.upper() == "POST":
                 resp = self._cloudscraper.post(
@@ -280,7 +281,7 @@ class HTTPClient:
                 )
                 # Recreate scraper on 403/429 to get fresh challenge
                 if status in (403, 429):
-                    self._cloudscraper = cloudscraper.create_scraper()
+                    self._cloudscraper = create_scraper()
                 if attempt < 2:
                     await asyncio.sleep(2 ** attempt)
 
@@ -315,6 +316,9 @@ class HTTPClient:
         if headers:
             merged_headers.update(headers)
 
+        request_kwargs = dict(kwargs)
+        request_kwargs.update(aiohttp_proxy_kwargs(url))
+
         last_error = None
         for attempt in range(max_retries):
             try:
@@ -322,13 +326,13 @@ class HTTPClient:
 
                 if method.upper() == "POST":
                     async with session.post(
-                        url, data=data, headers=merged_headers, **kwargs
+                        url, data=data, headers=merged_headers, **request_kwargs
                     ) as resp:
                         resp.raise_for_status()
                         text = await resp.text()
                 else:
                     async with session.get(
-                        url, headers=merged_headers, **kwargs
+                        url, headers=merged_headers, **request_kwargs
                     ) as resp:
                         resp.raise_for_status()
                         text = await resp.text()
@@ -414,8 +418,7 @@ class HTTPClient:
                 # Lazy init: this path previously used a possibly-None
                 # _cloudscraper and crashed with AttributeError.
                 if self._cloudscraper is None:
-                    import cloudscraper as _cs
-                    self._cloudscraper = _cs.create_scraper()
+                    self._cloudscraper = create_scraper()
                 merged_headers = dict(DEFAULT_HEADERS)
                 if headers:
                     merged_headers.update(headers)
@@ -434,8 +437,10 @@ class HTTPClient:
 
         session = await self._ensure_session()
 
+        request_kwargs = dict(kwargs)
+        request_kwargs.update(aiohttp_proxy_kwargs(url))
         async with session.get(
-            url, headers=merged_headers, allow_redirects=True, **kwargs
+            url, headers=merged_headers, allow_redirects=True, **request_kwargs
         ) as resp:
             resp.raise_for_status()
             text = await resp.text()
@@ -456,8 +461,7 @@ class HTTPClient:
             def _do_post():
                 # Lazy init (same None-crash as get_with_redirects).
                 if self._cloudscraper is None:
-                    import cloudscraper as _cs
-                    self._cloudscraper = _cs.create_scraper()
+                    self._cloudscraper = create_scraper()
                 merged_headers = dict(DEFAULT_HEADERS)
                 if headers:
                     merged_headers.update(headers)
@@ -477,8 +481,10 @@ class HTTPClient:
 
         session = await self._ensure_session()
 
+        request_kwargs = dict(kwargs)
+        request_kwargs.update(aiohttp_proxy_kwargs(url))
         async with session.post(
-            url, data=data, headers=merged_headers, allow_redirects=True, **kwargs
+            url, data=data, headers=merged_headers, allow_redirects=True, **request_kwargs
         ) as resp:
             resp.raise_for_status()
             text = await resp.text()

@@ -8,6 +8,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 import cloudscraper
 
+from utils.proxy import create_scraper
 from utils.anilist import is_valid_poster_url
 from extractors.resolver import resolve_player_url
 
@@ -15,7 +16,7 @@ log = logging.getLogger(__name__)
 
 
 def _get_scraper() -> cloudscraper.CloudScraper:
-    return cloudscraper.create_scraper(
+    return create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
     )
 

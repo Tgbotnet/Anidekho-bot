@@ -4,7 +4,8 @@
   "main": "index.ts",
   "scripts": {
     "start": "tsx .",
-    "dev": "tsx watch ."
+    "dev": "tsx watch .",
+    "test": "tsx --test config/proxy.test.ts"
   },
   "keywords": [],
   "author": "WBR_K",
@@ -18,7 +19,8 @@
     "express": "^4.19.2",
     "image-pixels": "^2.2.2",
     "tsx": "^4.17.0",
-    "typescript": "^5.5.4"
+    "typescript": "^5.5.4",
+    "undici": "^6.21.3"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

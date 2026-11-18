@@ -15,6 +15,8 @@ from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
 if TYPE_CHECKING:  # `Client` is only used in annotations (safe under future-import)
     from bot.telegram import Client
 
+from utils.proxy import aiohttp_proxy_kwargs, create_scraper
+
 log = logging.getLogger(__name__)
 
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
@@ -131,6 +133,7 @@ class ScheduleService:
                     json=payload,
                     headers={"Content-Type": "application/json", "User-Agent": "AnimeDekho/1.0"},
                     timeout=aiohttp.ClientTimeout(total=10),
+                    **aiohttp_proxy_kwargs(ANILIST_GRAPHQL_URL),
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -146,6 +149,7 @@ class ScheduleService:
                         json=payload,
                         headers={"Content-Type": "application/json", "User-Agent": "AnimeDekho/1.0"},
                         timeout=aiohttp.ClientTimeout(total=10),
+                    **aiohttp_proxy_kwargs(ANILIST_GRAPHQL_URL),
                     ) as resp:
                         if resp.status == 200:
                             data = await resp.json()
@@ -162,10 +166,8 @@ class ScheduleService:
         """Fetch Hindi dubbed anime schedule directly from animedubhindi.link/schedule.php."""
         def _scrape():
             try:
-                import cloudscraper
                 from bs4 import BeautifulSoup
-
-                scraper = cloudscraper.create_scraper()
+                scraper = create_scraper()
                 resp = scraper.get("https://www.animedubhindi.link/schedule.php", timeout=8)
                 if resp.status_code != 200:
                     return []

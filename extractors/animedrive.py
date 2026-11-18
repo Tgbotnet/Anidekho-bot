@@ -12,11 +12,13 @@ from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 import cloudscraper
 
+from utils.proxy import aiohttp_proxy_kwargs, create_scraper
+
 log = logging.getLogger(__name__)
 
 
 def _get_scraper() -> cloudscraper.CloudScraper:
-    return cloudscraper.create_scraper(
+    return create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
     )
 
@@ -645,7 +647,7 @@ class AnimeDriveExtractor:
             }
             timeout = aiohttp.ClientTimeout(total=45)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(endpoint, json=payload, headers=headers) as resp:
+                async with session.post(endpoint, json=payload, headers=headers, **aiohttp_proxy_kwargs(endpoint)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         choices = data.get("choices", [])

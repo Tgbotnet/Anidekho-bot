@@ -766,8 +766,8 @@ async def tool_check_source_status(source: str = "all") -> str:
         }
         try:
             # V2 #4: real live verification — homepage GET first, never assume online.
-            import cloudscraper as _cs
-            _s = _cs.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+            from utils.proxy import create_scraper
+            _s = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
             _r = await asyncio.to_thread(_s.get, _live_base, timeout=10)
             ad_diag["website_http_status"] = _r.status_code
             ad_diag["service_online"] = (_r.status_code == 200 and len(_r.text) > 5000)
@@ -827,8 +827,8 @@ async def tool_check_source_status(source: str = "all") -> str:
             "summary": "",
         }
         try:
-            import cloudscraper
-            s = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+            from utils.proxy import create_scraper
+            s = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
             r1 = await asyncio.to_thread(s.get, "https://animedrive.me", timeout=10)
             drv_diag["website_online"] = (r1.status_code == 200)
             drv_diag["website_http_status"] = r1.status_code
@@ -865,8 +865,8 @@ async def tool_check_source_status(source: str = "all") -> str:
             "summary": "",
         }
         try:
-            import cloudscraper
-            s = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+            from utils.proxy import create_scraper
+            s = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
             r_tf = await asyncio.to_thread(s.get, "https://toonflix.in", timeout=10)
             tf_diag["website_online"] = (r_tf.status_code == 200)
             tf_diag["website_http_status"] = r_tf.status_code
