@@ -42,6 +42,12 @@ AnimeDekho turns a Telegram channel into an automated **streaming and archival p
 | **Delivery at scale** | WZGram/Pyrogram MTProto, large uploads, worker bots and quality-based routing |
 | **Operations** | Docker Compose, MongoDB indexes, diagnostics, logs, AI administration and HTTP proxying |
 
+### Native rich-message interface
+
+WZGram 3.1.7+ presents welcome, browsing, title details and quality selection with native headings, lists, collapsible details, checkbox summaries, footers and embedded posters. Standard HTML messages and photo captions are used automatically when rich messages are unavailable, preserving compatibility with legacy Pyrogram deployments.
+
+The existing inline buttons, callback data, navigation and download workflows remain unchanged, and no additional configuration is required.
+
 ### Why it works well in production
 
 - **Healthy links first** — bounded probes, host cooldowns, alternate mirrors and fresh-link retries avoid dead downloads.

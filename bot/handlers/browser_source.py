@@ -14,6 +14,7 @@ from bot.telegram.types import Message, CallbackQuery, InlineKeyboardMarkup, Inl
 from bot.auth import require_approved
 from bot.keyboards import browse_source_menu, browse_source_page
 from bot.source_config import normalize_source, BROWSE_SOURCES
+from bot.ui import edit_screen, send_screen, source_page_screen, sources_screen
 from extractors.multisource import multi_source_manager
 
 log = logging.getLogger(__name__)
@@ -22,16 +23,7 @@ BROWSE_SOURCE_NAMES = [name for name, _, _ in BROWSE_SOURCES]
 
 
 def _sources_menu_text() -> str:
-    lines = [
-        "🌐 <b>Browse Recent Anime Releases by Source</b>\n",
-        "Select a source below to browse its newest anime episodes &amp; releases:\n",
-    ]
-    for name, desc, emoji in BROWSE_SOURCES:
-        lines.append(f"• {emoji} <b>{html.escape(name)}</b> — {html.escape(desc)}")
-    lines.append(
-        "\n<i>💡 Tip: You can also type <code>/browser_source &lt;source&gt;</code> to jump straight in!</i>"
-    )
-    return "\n".join(lines)
+    return sources_screen(BROWSE_SOURCES).text
 
 
 @require_approved
@@ -61,33 +53,39 @@ async def cmd_browser_source(client: Client, message: Message):
 
 
 async def _show_sources_menu(client: Client, target: Message | CallbackQuery):
-    text = _sources_menu_text()
+    screen = sources_screen(BROWSE_SOURCES)
     markup = browse_source_menu(BROWSE_SOURCES)
 
     if isinstance(target, CallbackQuery):
         try:
             if target.message and target.message.photo:
                 await target.message.delete()
-                await client.send_message(
-                    chat_id=target.message.chat.id,
-                    text=text,
-                    parse_mode=enums.ParseMode.HTML,
+                await send_screen(
+                    client,
+                    target.message.chat.id,
+                    screen,
                     reply_markup=markup,
                 )
             elif target.message:
-                await target.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+                await edit_screen(target.message, screen, reply_markup=markup)
             await target.answer()
         except Exception as e:
             log.debug("Failed to edit message in _show_sources_menu: %s", e)
             if target.message:
-                await client.send_message(
+                await send_screen(
+                    client,
                     target.message.chat.id,
-                    text,
-                    parse_mode=enums.ParseMode.HTML,
+                    screen,
                     reply_markup=markup,
                 )
     else:
-        await target.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        # Keep the native Message shortcut for direct commands; subsequent
+        # navigation upgrades the same screen to a rich message in place.
+        await target.reply_text(
+            screen.text,
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=markup,
+        )
 
 
 async def _show_source_page(
@@ -133,25 +131,22 @@ async def _show_source_page(
             await client.send_message(chat_id, err_text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
         return
 
-    text = (
-        f"🌐 <b>{html.escape(source_name)}</b> — Recently Released Anime\n"
-        f"<i>Page {page} • Tap an anime below to view episodes &amp; download:</i>"
-    )
+    screen = source_page_screen(source_name, page)
     markup = browse_source_page(items, source_name, page, has_next=(len(items) >= 8))
 
     if status_msg:
-        await status_msg.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(status_msg, screen, reply_markup=markup)
     elif isinstance(target, CallbackQuery) and target.message:
         try:
             if target.message.photo:
                 await target.message.delete()
-                await client.send_message(chat_id, text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+                await send_screen(client, chat_id, screen, reply_markup=markup)
             else:
-                await target.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+                await edit_screen(target.message, screen, reply_markup=markup)
         except Exception:
-            await client.send_message(chat_id, text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await send_screen(client, chat_id, screen, reply_markup=markup)
     else:
-        await client.send_message(chat_id, text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await send_screen(client, chat_id, screen, reply_markup=markup)
 
 
 async def browser_source_callback(client: Client, query: CallbackQuery):

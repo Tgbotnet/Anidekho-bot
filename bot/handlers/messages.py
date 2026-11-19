@@ -8,6 +8,7 @@ from bot.telegram.types import Message
 from api.client import api
 from bot.keyboards import search_results
 from bot.auth import require_approved
+from bot.ui import edit_screen, reply_screen, search_screen
 import bot.logger
 from utils.helpers import esc
 
@@ -73,21 +74,18 @@ async def do_search(client: Client, message: Message, query: str):
             diag_str = ", ".join(f"{k}: {v}" for k, v in src_counts.items())
             diag_prefix = f"🛠 <b>[Admin Diagnostics]</b> <i>{diag_str}</i>\n\n"
 
-        search_header = (
-            f"{diag_prefix}🔍 <b>Results for:</b> {esc(query)}\n\n"
-            "🎯 <i>Tap a title to open it:</i>"
-        )
+        screen = search_screen(query, len(results), diag_prefix)
 
         try:
-            await msg.edit_text(
-                search_header,
-                parse_mode=enums.ParseMode.HTML,
+            await edit_screen(
+                msg,
+                screen,
                 reply_markup=search_results(results),
             )
         except Exception:
-            await message.reply_text(
-                search_header,
-                parse_mode=enums.ParseMode.HTML,
+            await reply_screen(
+                message,
+                screen,
                 reply_markup=search_results(results),
             )
     except Exception as e:

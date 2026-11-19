@@ -30,7 +30,19 @@ from bot.reactions import (
     finish_reaction,
     react_to_message,
 )
-from utils.helpers import esc, truncate, short_slug, extract_series_slug, slug_to_title
+from bot.ui import (
+    as_screen,
+    edit_screen,
+    episode_screen,
+    listing_screen,
+    main_menu_screen,
+    movie_detail_screen,
+    multi_quality_screen,
+    season_screen,
+    send_screen,
+    series_detail_screen,
+)
+from utils.helpers import esc, short_slug, extract_series_slug, slug_to_title
 from bot.slug_store import resolve_slug_async, pack_series_slug, parse_season_episode
 
 log = logging.getLogger(__name__)
@@ -64,7 +76,7 @@ async def callback_router(client: Client, query: CallbackQuery):
 
     try:
         if data == "m:main":
-            await _send_text(query, "🎌 <b>AnimeDekho Bot</b>\n\nChoose an option:", kb.main_menu())
+            await _send_text(query, main_menu_screen(), kb.main_menu())
 
         elif data == "m:genres":
             await _handle_genres(query)
@@ -145,9 +157,9 @@ async def callback_router(client: Client, query: CallbackQuery):
             parts = data.split(":", 2)
             prefix = parts[1]
             slug_payload = parts[2]
-            text = "✨ <b>Multi-Quality Download</b>\n\nSelect all qualities you want to download:"
+            screen = multi_quality_screen("471", kb.QUALITY_CODE_MAP)
             markup = kb.multi_quality_picker(prefix, slug_payload, mask="471")
-            await _safe_edit(query, text, markup)
+            await _safe_edit(query, screen, markup)
 
         elif data.startswith("mq_t:"):
             # mq_t:prefix:mask:slug_payload
@@ -155,12 +167,9 @@ async def callback_router(client: Client, query: CallbackQuery):
             prefix = parts[1]
             mask = "" if parts[2] == "none" else parts[2]
             slug_payload = parts[3]
-            text = "✨ <b>Multi-Quality Download</b>\n\nSelect all qualities you want to download:"
+            screen = multi_quality_screen(mask, kb.QUALITY_CODE_MAP)
             markup = kb.multi_quality_picker(prefix, slug_payload, mask=mask)
-            try:
-                await query.edit_message_reply_markup(reply_markup=markup)
-            except Exception:
-                await _safe_edit(query, text, markup)
+            await _safe_edit(query, screen, markup)
 
     except Exception as e:
         log.exception("Callback error for %s", data)
@@ -188,6 +197,7 @@ async def _send_photo_with_fallback(
     Never crashes or displays an unhandled error to the user!
     """
     from config import Config
+    screen = as_screen(caption)
     fallback_url = getattr(Config, "DEFAULT_MOVIE_THUMB" if is_movie else "DEFAULT_ANIME_THUMB", "")
 
     async def _try_delete():
@@ -201,11 +211,11 @@ async def _send_photo_with_fallback(
     if photo_url:
         try:
             await _try_delete()
-            await client.send_photo(
-                chat_id=chat_id,
+            await send_screen(
+                client,
+                chat_id,
+                screen,
                 photo=photo_url,
-                caption=caption[:1024],
-                parse_mode=enums.ParseMode.HTML,
                 reply_markup=reply_markup,
             )
             return
@@ -216,11 +226,11 @@ async def _send_photo_with_fallback(
     if fallback_url and fallback_url != photo_url:
         try:
             await _try_delete()
-            await client.send_photo(
-                chat_id=chat_id,
+            await send_screen(
+                client,
+                chat_id,
+                screen,
                 photo=fallback_url,
-                caption=caption[:1024],
-                parse_mode=enums.ParseMode.HTML,
                 reply_markup=reply_markup,
             )
             return
@@ -229,15 +239,9 @@ async def _send_photo_with_fallback(
 
     # 3. Clean text fallback (zero error)
     if query:
-        await _send_text(query, caption, reply_markup)
+        await _send_text(query, screen, reply_markup)
     else:
-        await client.send_message(
-            chat_id=chat_id,
-            text=caption[:4096],
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=reply_markup,
-            disable_web_page_preview=True,
-        )
+        await send_screen(client, chat_id, screen, reply_markup=reply_markup)
 
 
 async def _handle_series_listing(q: CallbackQuery, page: int):
@@ -246,7 +250,11 @@ async def _handle_series_listing(q: CallbackQuery, page: int):
         await _send_text(q, "No series found.")
         return
     markup = kb.listing_page(result.items, page, result.max_page, "rp", "sr", "📺")
-    await _send_text(q, f"📺 <b>Recent Series</b> — Page {page}/{result.max_page}", markup)
+    await _send_text(
+        q,
+        listing_screen("Recent Series", icon="📺", page=page, max_page=result.max_page),
+        markup,
+    )
 
 
 async def _handle_movies_listing(q: CallbackQuery, page: int):
@@ -255,7 +263,11 @@ async def _handle_movies_listing(q: CallbackQuery, page: int):
         await _send_text(q, "No movies found.")
         return
     markup = kb.listing_page(result.items, page, result.max_page, "mp", "mr", "🎬")
-    await _send_text(q, f"🎬 <b>Movies</b> — Page {page}/{result.max_page}", markup)
+    await _send_text(
+        q,
+        listing_screen("Movies", icon="🎬", page=page, max_page=result.max_page),
+        markup,
+    )
 
 
 async def _handle_series_detail(client: Client, q: CallbackQuery, slug: str):
@@ -285,18 +297,10 @@ async def _handle_series_detail(client: Client, q: CallbackQuery, slug: str):
 
     # V2 #12: admin/user DM always shows which website/source this came from.
     src_tag = getattr(series, "source", "") or reg_source or "AnimeDekho"
-    text = f"📺 <b>{esc(series.title)}</b>\n"
-    text += f"🔗 <i>Source: {esc(src_tag)}</i>\n\n"
-    if series.genres:
-        text += f"🏷 {', '.join(series.genres[:6])}\n"
-    if series.description:
-        text += f"\n{esc(truncate(series.description, 350))}\n"
-
+    screen = series_detail_screen(series, src_tag)
     if not series.seasons:
-        text += "\n⚠️ No episodes found on this page."
         markup = kb.main_menu()
     else:
-        text += f"\n📂 <b>{series.season_count} Season(s)</b> · {series.total_episodes} episodes\nSelect a season:"
         markup = kb.season_picker(series)
 
     # Poster ALWAYS comes from AniList, no matter which download source
@@ -318,7 +322,7 @@ async def _handle_series_detail(client: Client, q: CallbackQuery, slug: str):
         client=client,
         chat_id=q.message.chat.id,
         photo_url=series.poster,
-        caption=text,
+        caption=screen,
         reply_markup=markup,
         is_movie=False,
         query=q,
@@ -340,12 +344,7 @@ async def _handle_movie_detail(client: Client, q: CallbackQuery, slug: str):
     from config.settings import settings
     default_qualities = set(settings.site.default_qualities)
 
-    text = f"🎬 <b>{esc(movie.title)}</b>\n\n"
-    if movie.genres:
-        text += f"🏷 {', '.join(movie.genres[:6])}\n"
-    if movie.description:
-        text += f"\n{esc(truncate(movie.description, 350))}\n"
-    text += "\n📊 <b>Select quality to download:</b>"
+    screen = movie_detail_screen(movie)
 
     # Poster ALWAYS comes from AniList, no matter which download source
     # this movie was resolved from.
@@ -382,7 +381,7 @@ async def _handle_movie_detail(client: Client, q: CallbackQuery, slug: str):
         client=client,
         chat_id=q.message.chat.id,
         photo_url=movie.poster,
-        caption=text,
+        caption=screen,
         reply_markup=markup,
         is_movie=True,
         query=q,
@@ -407,17 +406,17 @@ async def _handle_season(q: CallbackQuery, slug: str, season: int):
         await _safe_edit(q, f"⚠️ Season {season} not found.")
         return
 
-    text = (
-        f"📺 <b>{esc(series.title)}</b>\n"
-        f"📂 Season {season} — {s.episode_count} episode(s)\n\n"
-        f"Select an episode:"
-    )
+    screen = season_screen(series.title, season, s.episode_count)
     markup = kb.episode_picker(slug, season, s.episodes)
 
     try:
-        await q.edit_message_caption(caption=text[:1024], parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await q.edit_message_caption(
+            caption=screen.text[:1024],
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=markup,
+        )
     except Exception:
-        await _safe_edit(q, text, markup)
+        await _safe_edit(q, screen, markup)
 
 
 async def _handle_episode(q: CallbackQuery, ep_slug: str, raw_payload: str = ""):
@@ -446,8 +445,7 @@ async def _handle_episode(q: CallbackQuery, ep_slug: str, raw_payload: str = "")
     from config.settings import settings
     default_qualities = set(settings.site.default_qualities)  # ["480p", "720p", "1080p"]
 
-    text = f"▶️ <b>{esc(episode.title)}</b>\n\n"
-    text += "📊 <b>Select quality to download:</b>"
+    screen = episode_screen(episode.title)
 
     series_slug = extract_series_slug(ep_slug) or (extract_series_slug(raw_payload) if raw_payload else "")
     if series_slug:
@@ -480,12 +478,20 @@ async def _handle_episode(q: CallbackQuery, ep_slug: str, raw_payload: str = "")
     markup = kb.quality_picker(detected_qualities, ep_slug, back_cb, is_movie=False)
 
     try:
-        await q.edit_message_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(q, screen, reply_markup=markup)
     except Exception:
         try:
-            await q.edit_message_caption(caption=text[:1024], parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await q.edit_message_caption(
+                caption=screen.text[:1024],
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=markup,
+            )
         except Exception:
-            await q.message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await q.message.reply_text(
+                screen.text,
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=markup,
+            )
 
 
 def _cache_record_is_dead(err: str) -> bool:
@@ -2494,7 +2500,7 @@ async def _handle_genres(q: CallbackQuery):
     if not cats:
         await _send_text(q, "⚠️ Could not load genres.")
         return
-    await _send_text(q, "📂 <b>Browse by Genre</b>", kb.genre_list(cats))
+    await _send_text(q, listing_screen("Browse by Genre", icon="📂"), kb.genre_list(cats))
 
 
 async def _handle_category(q: CallbackQuery, cat_slug: str, page: int):
@@ -2504,7 +2510,7 @@ async def _handle_category(q: CallbackQuery, cat_slug: str, page: int):
         return
     title = slug_to_title(cat_slug)
     markup = kb.category_page(result.items, cat_slug, page, result.max_page)
-    await _send_text(q, f"📂 <b>{esc(title)}</b> — Page {page}", markup)
+    await _send_text(q, listing_screen(title, icon="📂", page=page), markup)
 
 
 # ── Quality / Server helpers ─────────────────────────────────────────
@@ -2760,21 +2766,35 @@ def _get_servers(chat_id: int, key: str) -> dict | None:
 
 # ── Utilities ─────────────────────────────────────────────────────
 
-async def _send_text(q: CallbackQuery, text: str, markup=None):
+async def _send_text(q: CallbackQuery, text, markup=None):
+    screen = as_screen(text)
     try:
-        await q.edit_message_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(q, screen, reply_markup=markup)
     except Exception:
         try:
-            await q.edit_message_caption(caption=text[:1024], parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await q.edit_message_caption(
+                caption=screen.text[:1024],
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=markup,
+            )
         except Exception:
-            await q.message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await q.message.reply_text(
+                screen.text,
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=markup,
+            )
 
 
-async def _safe_edit(q: CallbackQuery, text: str, markup=None):
+async def _safe_edit(q: CallbackQuery, text, markup=None):
+    screen = as_screen(text)
     try:
-        await q.edit_message_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(q, screen, reply_markup=markup)
     except Exception:
-        await q.message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await q.message.reply_text(
+            screen.text,
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=markup,
+        )
 
 
 async def _auto_delete_messages(client: Client, chat_id: int, messages: list, delay_seconds: int = 43200):

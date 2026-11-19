@@ -10,6 +10,15 @@ from bot.telegram.types import Message
 from bot.keyboards import main_menu
 from bot.auth import require_approved, require_owner
 from bot.presentation import format_episode_post_caption
+from bot.ui import (
+    TelegramScreen,
+    about_screen,
+    edit_screen,
+    help_screen,
+    reply_screen,
+    send_screen,
+    welcome_screen,
+)
 from bot.reactions import (
     REACTION_ACTION_REQUIRED,
     REACTION_COMPLETE,
@@ -25,13 +34,8 @@ log = logging.getLogger(__name__)
 
 
 def _start_caption(user_mention: str) -> str:
-    """Streaming-style welcome shared by /start and the Home callback."""
-    return (
-        f"🍿 <b>AnimeDekho</b> — {user_mention}\n\n"
-        "<blockquote><b>Your anime, on demand.</b>\n"
-        "Search any title, pick a quality and I'll deliver it — 480p → 4K, "
-        "Hindi-dubbed series &amp; movies, one tidy post per show.</blockquote>"
-    )
+    """Legacy HTML fallback shared by /start and the Home callback."""
+    return welcome_screen(user_mention).text
 
 
 def _start_markup(main_channel: str):
@@ -62,20 +66,25 @@ async def _home_channel(db) -> str:
     return main_link or invite_link or "https://t.me/animedekho"
 
 
-async def _welcome_caption(db, user_mention: str) -> str:
-    """Owner-authored /start text (config ``START_MSG`` / DB ``start_msg``).
-
-    config.py documents the ``{mention}`` placeholder; when nothing is set the
-    default streaming welcome is used (issue #35: custom text never showed).
-    """
+async def _welcome_screen(db, user_mention: str):
+    """Return custom owner text or the native rich-message welcome screen."""
     try:
         custom = await db.get_start_msg() if db else None
     except Exception as e:
         log.debug("start message lookup failed: %s", e)
         custom = None
     if custom and custom.strip():
-        return custom.replace("{mention}", user_mention)
-    return _start_caption(user_mention)
+        return TelegramScreen(custom.replace("{mention}", user_mention))
+    return welcome_screen(user_mention)
+
+
+async def _welcome_caption(db, user_mention: str) -> str:
+    """Owner-authored /start text (config ``START_MSG`` / DB ``start_msg``).
+
+    config.py documents the ``{mention}`` placeholder; when nothing is set the
+    default streaming welcome is used (issue #35: custom text never showed).
+    """
+    return (await _welcome_screen(db, user_mention)).text
 
 
 async def cmd_start(client: Client, message: Message):
@@ -136,7 +145,7 @@ async def cmd_start(client: Client, message: Message):
 
         main_chan = await _home_channel(db)
         modern_markup = _start_markup(main_chan)
-        caption = await _welcome_caption(db, user_mention)
+        screen = await _welcome_screen(db, user_mention)
 
         start_pic = await db.get_start_pic() if db else None
         # Default stylish welcome banner fallback if user has not set a custom start picture
@@ -150,10 +159,10 @@ async def cmd_start(client: Client, message: Message):
         for pic in dict.fromkeys(p for p in (start_pic, default_pic) if p):
             src = resolve_photo_source(pic)
             try:
-                await message.reply_photo(
+                await reply_screen(
+                    message,
+                    screen,
                     photo=src,
-                    caption=caption,
-                    parse_mode=enums.ParseMode.HTML,
                     reply_markup=modern_markup,
                 )
                 sent = True
@@ -170,11 +179,7 @@ async def cmd_start(client: Client, message: Message):
                         pass
 
         if not sent:
-            await message.reply_text(
-                caption,
-                parse_mode=enums.ParseMode.HTML,
-                reply_markup=modern_markup,
-            )
+            await reply_screen(message, screen, reply_markup=modern_markup)
         return
 
     from bot.emojis import get_emoji
@@ -203,22 +208,7 @@ async def start_callback(client: Client, query):
     from bot.database import db
 
     if data == "start:about":
-        text = (
-            "🍿 <b>ABOUT ANIMEDEKHO</b> 🍿\n\n"
-            "<blockquote><b>🤖 Bot:</b> AnimeDekho\n"
-            "<b>⚡ Engine:</b> V3 streaming · multi-audio HLS / DASH\n"
-            "<b>🐍 Framework:</b> WZGram / Pyrogram\n\n"
-            "<b>🎬 Watch</b>\n"
-            "• Netflix-style auto thumbnail on every upload\n"
-            "• 480p → 720p → 1080p → 4K, Hindi dub first\n"
-            "• One master post per anime, updated in place\n\n"
-            "<b>⚙️ Automate</b>\n"
-            "• Auto episode monitor &amp; airing schedules\n"
-            "• Channel auto-mapping &amp; dedicated channels\n"
-            "• Anti-copyright 2-minute invite links &amp; auto-delete\n"
-            "• Optional DOWNLOAD gate behind a second channel</blockquote>\n\n"
-            "<i>Tap below to go back to the menu.</i>"
-        )
+        screen = about_screen()
         markup = _screen_markup(await _home_channel(db))
     elif data == "start:help":
         text = (
@@ -243,19 +233,27 @@ async def start_callback(client: Client, query):
             "<i>Tap below to go back to the menu.</i>"
         )
         markup = _screen_markup(await _home_channel(db))
+        screen = TelegramScreen(text, help_screen(owner=True).rich_text)
     else:  # start:home
         user = query.from_user
         user_id = user.id if user else 0
         first_name = user.first_name if user else "Friend"
         user_mention = f"<a href='tg://user?id={user_id}'>{re.sub(r'[<>&]', '', first_name)}</a>" if user_id else (first_name or "Friend")
         markup = _start_markup(await _home_channel(db))
-        text = await _welcome_caption(db, user_mention)
+        screen = await _welcome_screen(db, user_mention)
 
     try:
         if query.message.photo:
-            await query.message.edit_caption(caption=text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            # A media message cannot become an embedded rich message in place.
+            await query.message.delete()
+            await send_screen(
+                client,
+                query.message.chat.id,
+                screen,
+                reply_markup=markup,
+            )
         else:
-            await query.message.edit_text(text=text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+            await edit_screen(query.message, screen, reply_markup=markup)
         await query.answer()
     except Exception as e:
         log.debug("Start callback edit error: %s", e)
@@ -291,19 +289,7 @@ async def cmd_help(client: Client, message: Message):
         "• /delete — Delete a series or file"
     ) if is_owner_user else ""
 
-    await message.reply_text(
-        "📖 <b>AnimeDekho — Help</b>\n\n"
-        "<b>🧭 Everyday</b>\n"
-        "• /start — Main menu\n"
-        "• /search &lt;name&gt; — Search anime or movies\n"
-        "• /browser_source — Browse recently released anime across sources\n"
-        "• /schedule — Today's airing schedule\n"
-        "• /commands — Interactive categorized guide\n"
-        "• /help — This message\n\n"
-        "💡 <i>Just type any anime name in chat to search!</i>"
-        f"{owner_help}",
-        parse_mode=enums.ParseMode.HTML,
-    )
+    await reply_screen(message, help_screen(owner_help, owner=bool(is_owner_user)))
 
 
 @require_approved
