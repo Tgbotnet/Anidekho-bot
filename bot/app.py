@@ -347,12 +347,15 @@ def create_app() -> Client:
     if not settings.bot.api_hash:
         raise RuntimeError("API_HASH environment variable is required")
 
+    from utils.proxy import mtproto_proxy
+
     app = Client(
         "animedekho_bot",
         api_id=settings.bot.api_id,
         api_hash=settings.bot.api_hash,
         bot_token=settings.bot.token,
         max_concurrent_transmissions=1,
+        proxy=mtproto_proxy(),
     )
 
     # Register startup/shutdown hooks

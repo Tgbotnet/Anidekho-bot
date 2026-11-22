@@ -1,8 +1,9 @@
 """Shared HTTP proxy configuration for clients, browsers and download tools.
 
 Set ``PROXY_URL`` to an authenticated HTTP(S) proxy URL, for example
-``http://username:password@proxy.example:8080``. Telegram MTProto and MongoDB
-connections do not use this HTTP proxy.
+``http://username:password@proxy.example:8080``. HTTP clients pick it up from
+``HTTP_PROXY``/``HTTPS_PROXY``; Telegram MTProto needs it passed explicitly
+(see :func:`mtproto_proxy`). MongoDB connections do not use this HTTP proxy.
 """
 
 from __future__ import annotations
@@ -31,6 +32,20 @@ def get_proxy_url() -> str:
         or os.environ.get("http_proxy")
         or ""
     ).strip()
+
+
+def mtproto_proxy() -> str | None:
+    """Return the proxy Pyrogram/WZGram should dial Telegram's MTProto through.
+
+    HTTP clients pick the proxy up from ``HTTP_PROXY`` themselves, but the
+    MTProto connection does not read those variables, so it has to be handed
+    in explicitly via ``Client(proxy=...)``. Telegram DCs are never local, so
+    NO_PROXY never applies here.
+
+    Returns ``None`` when no proxy is configured, which makes the client
+    connect directly.
+    """
+    return get_proxy_url() or None
 
 
 def _no_proxy_entries(env: dict[str, str] | None = None) -> list[str]:
@@ -83,10 +98,13 @@ def create_scraper(**kwargs):
     """Create cloudscraper with the same proxy configuration as other clients."""
     import cloudscraper
 
+    # requests 2.34 dropped keyword arguments from Session.__init__, so
+    # proxies has to be assigned after construction rather than passed in.
+    scraper = cloudscraper.create_scraper(**kwargs)
     proxies = requests_proxies()
     if proxies:
-        kwargs["proxies"] = proxies
-    return cloudscraper.create_scraper(**kwargs)
+        scraper.proxies.update(proxies)
+    return scraper
 
 
 def playwright_proxy() -> dict[str, str] | None:

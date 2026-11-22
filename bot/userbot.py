@@ -10,6 +10,7 @@ from typing import Any
 
 from bot.telegram import Client, errors
 from bot.telegram.types import ChatPrivileges, User
+from utils.proxy import mtproto_proxy
 
 from config.settings import settings
 from bot.database import db
@@ -56,6 +57,7 @@ class UserbotManager:
                     api_hash=settings.bot.api_hash,
                     session_string=session_str,
                     in_memory=True,
+                    proxy=mtproto_proxy(),
                 )
                 await self.client.start()
                 self.me = await self.client.get_me()
@@ -111,6 +113,7 @@ class UserbotManager:
             api_hash=settings.bot.api_hash,
             session_string=clean_session,
             in_memory=True,
+            proxy=mtproto_proxy(),
         )
         try:
             await temp_client.start()
@@ -152,6 +155,7 @@ class UserbotManager:
             api_id=settings.bot.api_id,
             api_hash=settings.bot.api_hash,
             in_memory=True,
+            proxy=mtproto_proxy(),
         )
         self._login_states[user_id] = {
             "step": "WAIT_PHONE",

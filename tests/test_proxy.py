@@ -53,6 +53,38 @@ def test_proxy_disabled_and_local_bypass(monkeypatch):
     assert proxy.requests_proxies("http://localhost:27017") == {}
 
 
+def test_mtproto_proxy_is_handed_to_the_mtproto_client(monkeypatch):
+    # HTTP libraries read HTTP_PROXY themselves, but Pyrogram/WZGram's MTProto
+    # connection ignores those variables and needs proxy= passed explicitly.
+    assert proxy.mtproto_proxy() is None
+
+    enable_proxy(monkeypatch)
+    assert proxy.mtproto_proxy() == PROXY_URL
+
+
+def test_all_telegram_clients_receive_the_mtproto_proxy(monkeypatch):
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("cloudscraper")
+    enable_proxy(monkeypatch)
+
+    import bot.app as app_mod
+
+    created = []
+
+    # A factory keeps every handler-registration call working while still
+    # recording the kwargs create_app() passed to the constructor.
+    def recording_client(*args, **kwargs):
+        created.append(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(app_mod, "Client", recording_client)
+
+    app_mod.create_app()
+
+    assert len(created) == 1
+    assert created[0]["proxy"] == PROXY_URL
+
+
 def test_no_proxy_suffix_is_honoured(monkeypatch):
     enable_proxy(monkeypatch)
     monkeypatch.setenv("NO_PROXY", ".example.com,api.other.test")
@@ -67,20 +99,34 @@ def test_no_proxy_suffix_is_honoured(monkeypatch):
 def test_cloudscraper_uses_shared_proxy(monkeypatch):
     enable_proxy(monkeypatch)
     calls = []
+    created = SimpleNamespace(proxies={})
 
     def create_scraper(**kwargs):
         calls.append(kwargs)
-        return object()
+        return created
 
     monkeypatch.setitem(
         sys.modules, "cloudscraper", SimpleNamespace(create_scraper=create_scraper)
     )
-    proxy.create_scraper(browser={"browser": "chrome"})
+    result = proxy.create_scraper(browser={"browser": "chrome"})
 
-    assert calls == [{
-        "browser": {"browser": "chrome"},
-        "proxies": {"http": PROXY_URL, "https": PROXY_URL},
-    }]
+    # Proxies are assigned after construction: requests 2.34 no longer accepts
+    # keyword arguments on Session.__init__.
+    assert calls == [{"browser": {"browser": "chrome"}}]
+    assert result is created
+    assert created.proxies == {"http": PROXY_URL, "https": PROXY_URL}
+
+
+def test_cloudscraper_without_proxy_leaves_proxies_empty(monkeypatch):
+    created = SimpleNamespace(proxies={})
+
+    monkeypatch.setitem(
+        sys.modules, "cloudscraper",
+        SimpleNamespace(create_scraper=lambda **kwargs: created),
+    )
+    proxy.create_scraper()
+
+    assert created.proxies == {}
 
 
 def test_playwright_credentials_are_decoded_not_embedded_in_server(monkeypatch):

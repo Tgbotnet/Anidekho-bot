@@ -9,6 +9,7 @@ import html as htmlmod
 
 from bot.telegram import Client, filters, enums
 from bot.telegram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
+from utils.proxy import mtproto_proxy
 
 from config.settings import settings
 
@@ -73,6 +74,7 @@ class ChildBotManager:
             api_hash=settings.bot.api_hash,
             bot_token=token,
             in_memory=True,
+            proxy=mtproto_proxy(),
         )
         try:
             await temp_client.start()
@@ -223,6 +225,7 @@ class ChildBotManager:
             api_hash=settings.bot.api_hash,
             bot_token=token,
             in_memory=True,
+            proxy=mtproto_proxy(),
         )
 
         # ── Register Message & Callback Handlers for Child Bot ──────────
