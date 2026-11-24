@@ -64,6 +64,10 @@ class BotConfig:
     api_id: int = field(default_factory=lambda: getattr(Config, "API_ID", None) or int(os.environ.get("API_ID", "0")))
     api_hash: str = field(default_factory=lambda: getattr(Config, "API_HASH", None) or os.environ.get("API_HASH", ""))
     owner_id: int = field(default_factory=lambda: getattr(Config, "OWNER_ID", None) or int(os.environ.get("OWNER_ID", "0")))
+    admin_ids: list[int] = field(default_factory=lambda: (
+        getattr(Config, "ADMINS", None)
+        or [int(x) for x in os.environ.get("ADMINS", "").split() if x.strip().isdigit()]
+    ))
     main_channel: int = field(default_factory=lambda: getattr(Config, "MAIN_CHANNEL", None) or int(os.environ.get("MAIN_CHANNEL", "0")))
     log_channel: int = field(default_factory=lambda: getattr(Config, "LOG_CHANNEL", None) or int(os.environ.get("LOG_CHANNEL", "0")))
     dump_channel: int = field(default_factory=lambda: getattr(Config, "DUMP_CHANNEL", None) or int(os.environ.get("DUMP_CHANNEL", "0")))
