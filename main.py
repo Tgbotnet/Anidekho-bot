@@ -54,9 +54,9 @@ def main():
 
     log = logging.getLogger("animedekho")
     log.info("Starting AnimeDekho Bot (WZGram/MTProto)...")
-    from utils.proxy import get_proxy_url, safe_proxy_label
-    if get_proxy_url():
-        log.info("HTTP(S) proxy enabled: %s", safe_proxy_label())
+    from utils.proxy import mtproto_proxy, safe_mtproto_proxy_label
+    if mtproto_proxy():
+        log.info("Telegram proxy: %s", safe_mtproto_proxy_label())
 
     try:
         asyncio.run(async_main())

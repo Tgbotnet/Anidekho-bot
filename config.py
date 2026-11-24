@@ -181,9 +181,12 @@ class Config:
     AI_MODEL = os.environ.get("AI_MODEL", "gpt-4o")
     AI_ENABLED = os.environ.get("AI_ENABLED", "true").lower() in ("true", "1", "yes", "on")
 
-    # ── Proxy Support ─────────────────────────────────────────────────────
-    # Optional authenticated HTTP(S) proxy, e.g. http://user:pass@host:8080
-    PROXY_URL = os.environ.get("PROXY_URL", "").strip()
+    # ── Proxy (Telegram connection only) ─────────────────────────────────
+    # Proxy for the Telegram MTProto connection.  Everything else goes direct.
+    # Supports:  http://user:pass@host:port
+    #            socks5://user:pass@host:port
+    #            https://t.me/proxy?server=...&port=...&secret=...
+    MTPROTO_PROXY = os.environ.get("MTPROTO_PROXY", "").strip()
 
     # ── Downloader & Streaming Servers ───────────────────────────────────��
     PREFERRED_SERVERS = [
