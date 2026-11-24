@@ -42,10 +42,10 @@ def _start_markup(main_channel: str):
     """The three buttons every /start screen shows."""
     from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("⚡ Main Channel ↗", url=main_channel)],
+        [InlineKeyboardButton("📡  Channel", url=main_channel)],
         [
-            InlineKeyboardButton("✨ About", callback_data="start:about"),
-            InlineKeyboardButton("📖 Help", callback_data="start:help"),
+            InlineKeyboardButton("▸ About", callback_data="start:about"),
+            InlineKeyboardButton("▸ Help", callback_data="start:help"),
         ],
     ])
 
@@ -54,8 +54,8 @@ def _screen_markup(main_channel: str):
     """About / Help screens: a way back to the menu."""
     from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("⚡ Main Channel ↗", url=main_channel)],
-        [InlineKeyboardButton("🔙 Menu", callback_data="start:home")],
+        [InlineKeyboardButton("📡  Channel", url=main_channel)],
+        [InlineKeyboardButton("◂ Menu", callback_data="start:home")],
     ])
 
 
@@ -182,15 +182,15 @@ async def cmd_start(client: Client, message: Message):
             await reply_screen(message, screen, reply_markup=modern_markup)
         return
 
-    from bot.emojis import get_emoji
-    tv_emoji = get_emoji("tv", "📺")
+    from bot.emojis import LINE, BULLET
 
     welcome_text = (
-        "🎌 <b>AnimeDekho Bot</b>\n\n"
+        f"<b>A N I M E D E K H O</b>\n{LINE}\n\n"
         "Stream Hindi-dubbed anime on demand.\n\n"
-        f"• {tv_emoji} <b>Recent Series</b> — what just dropped\n"
-        "• 📂 <b>Browse Genres</b> — pick a mood\n\n"
-        "Type any anime name and I'll find it for you."
+        f"{BULLET} <b>Recent</b> — what just dropped\n"
+        f"{BULLET} <b>Sources</b> — browse by provider\n"
+        f"{BULLET} <b>Genres</b> — pick a mood\n\n"
+        "<i>Type any anime name to search.</i>"
     )
 
     markup = main_menu(invite_link=invite_link)
@@ -211,26 +211,26 @@ async def start_callback(client: Client, query):
         screen = about_screen()
         markup = _screen_markup(await _home_channel(db))
     elif data == "start:help":
+        from bot.emojis import LINE, BULLET
         text = (
-            "📖 <b>HELP &amp; COMMANDS</b> 📖\n\n"
-            "<blockquote><b>🧭 Everyday</b>\n"
-            "• /start — Open the menu\n"
-            "• /search &lt;anime&gt; — Search series &amp; movies\n"
-            "• /browser_source — Browse recent releases across sources\n"
-            "• /schedule — Today's release schedule\n"
-            "• /help — This guide\n\n"
-            "<b>🎛️ Owner &amp; Admin</b>\n"
-            "• /settings — Interactive control panel\n"
-            "• /commands — Categorized command catalog\n"
-            "• /source — Switch the default download source\n"
-            "• /automonitor — Auto-download new episodes\n"
-            "• /mapchannel — Route a series to its own channel\n"
-            "• /linkgate — Gate the post's DOWNLOAD button\n"
-            "• /endsticker — END OF SEASON sticker\n"
-            "• /thumbuser · /thumblogo — Thumbnail branding\n"
-            "• /startpic · /setthumb — Banner &amp; file art\n"
-            "• /setdump — Configure dump storage channel</blockquote>\n\n"
-            "<i>Tap below to go back to the menu.</i>"
+            f"<b>H E L P</b>\n{LINE}\n\n"
+            f"<blockquote><b>▸ Everyday</b>\n"
+            f"{BULLET} /start — Main menu\n"
+            f"{BULLET} /search &lt;anime&gt; — Find series &amp; movies\n"
+            f"{BULLET} /browser_source — Browse releases by source\n"
+            f"{BULLET} /schedule — Today's airing schedule\n"
+            f"{BULLET} /help — This guide\n\n"
+            f"<b>▸ Owner &amp; Admin</b>\n"
+            f"{BULLET} /settings — Control panel\n"
+            f"{BULLET} /commands — Command catalog\n"
+            f"{BULLET} /source — Default download source\n"
+            f"{BULLET} /automonitor — Auto-download new episodes\n"
+            f"{BULLET} /mapchannel — Route series to channels\n"
+            f"{BULLET} /linkgate — Gate the DOWNLOAD button\n"
+            f"{BULLET} /thumbuser · /thumblogo — Thumbnail branding\n"
+            f"{BULLET} /startpic · /setthumb — Banner &amp; file art\n"
+            f"{BULLET} /setdump — Dump storage channel</blockquote>\n\n"
+            "<i>Tap below to go back.</i>"
         )
         markup = _screen_markup(await _home_channel(db))
         screen = TelegramScreen(text, help_screen(owner=True).rich_text)
@@ -265,28 +265,25 @@ async def cmd_help(client: Client, message: Message):
     # Local import: `settings` was referenced without ever being imported,
     # which made /help raise NameError for every user (issue #33 finding).
     from config.settings import settings
+    from bot.emojis import BULLET
     is_owner_user = message.from_user and message.from_user.id == settings.bot.owner_id
     owner_help = (
-        "\n\n<b>🎛️ Owner &amp; Admin Commands</b>\n"
-        "• <b>/settings</b> — Interactive control panel &amp; live toggles\n"
-        "• <b>/commands</b> — Interactive categorized command guide\n"
-        "• /stats — Real-time VPS stats &amp; network speed\n"
-        "• /health — System health &amp; bot diagnostics\n"
-        "• /users — Total registered users\n"
-        "• /broadcast · /pbroadcast · /dbroadcast — Announce to everyone\n"
-        "• /ban &lt;id&gt; · /uban &lt;id&gt; — Ban or unban a user\n"
-        "• /fsub · /fsub_mod — Force-subscribe management\n"
-        "• /startstyle · /schedstyle · /epstyle · /poststyle — UI styles\n"
-        "• /startpic — Custom banner for /start\n"
-        "• /source — Show or change the default download source\n"
-        "• /linkgate · /endsticker — Channel post extras (gate + sticker)\n"
-        "• /thumbuser · /thumblogo — Thumbnail branding\n"
-        "• /setdump — Dump storage channel\n"
-        "• /tutorial — Full system guide\n"
-        "• /ai &lt;query&gt; — Chat with the autonomous AI agent\n"
-        "• /setai — View &amp; change AI model/provider\n"
-        "• /addbot — Add a child worker bot\n"
-        "• /delete — Delete a series or file"
+        "\n\n<b>▸ Owner &amp; Admin</b>\n"
+        f"{BULLET} /settings — Control panel &amp; live toggles\n"
+        f"{BULLET} /commands — Categorized command guide\n"
+        f"{BULLET} /stats — VPS stats &amp; network speed\n"
+        f"{BULLET} /health — System health &amp; diagnostics\n"
+        f"{BULLET} /users — Registered users\n"
+        f"{BULLET} /broadcast · /pbroadcast · /dbroadcast — Announcements\n"
+        f"{BULLET} /ban · /uban — Ban or unban a user\n"
+        f"{BULLET} /fsub · /fsub_mod — Force-subscribe\n"
+        f"{BULLET} /source — Default download source\n"
+        f"{BULLET} /linkgate · /endsticker — Channel post extras\n"
+        f"{BULLET} /thumbuser · /thumblogo — Thumbnail branding\n"
+        f"{BULLET} /setdump — Dump storage channel\n"
+        f"{BULLET} /ai — Autonomous AI agent\n"
+        f"{BULLET} /addbot — Child worker bots\n"
+        f"{BULLET} /delete — Delete a series or file"
     ) if is_owner_user else ""
 
     await reply_screen(message, help_screen(owner_help, owner=bool(is_owner_user)))

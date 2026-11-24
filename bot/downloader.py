@@ -188,9 +188,9 @@ class DownloadJobManager:
         if job.progress_msg:
             try:
                 await job.progress_msg.edit_text(
-                    f"🛑 <b>Download Cancelled</b>\n\n"
-                    f"📺 <b>{job.title}</b>\n"
-                    f"<i>The download task was cancelled and temporary files cleaned up.</i>",
+                    f"✕  <b>CANCELLED</b>\n\n"
+                    f"<b>{job.title}</b>\n"
+                    f"<i>Download cancelled · temporary files cleaned up.</i>",
                     parse_mode=enums.ParseMode.HTML,
                 )
             except Exception:
@@ -239,22 +239,10 @@ def _spinner() -> str:
 
 
 def _progress_bar(pct: float, width: int = 20) -> str:
-    """Smooth animated progress bar with gradient fill."""
-    filled_exact = max(0.0, min(100.0, pct)) / 100 * width
-    filled = int(filled_exact)
-    partials = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
-    partial_idx = int((filled_exact - filled) * len(partials))
-
-    if filled >= width:
-        return "█" * width
-    bar = "█" * filled
-    if partial_idx > 0:
-        bar += partials[partial_idx]
-        remaining = width - filled - 1
-    else:
-        remaining = width - filled
-    bar += "░" * max(0, remaining)
-    return bar
+    """Clean progress bar using block characters."""
+    from bot.emojis import BAR_FILL, BAR_EMPTY
+    filled = round(max(0.0, min(100.0, pct)) / 100 * width)
+    return BAR_FILL * filled + BAR_EMPTY * (width - filled)
 
 
 def _format_size(b: float) -> str:
@@ -303,15 +291,12 @@ def _download_progress_text(title: str, quality: str, pct: float, size_bytes: fl
     )
 
     lines = [
-        f"{spin} <b>⬇️ Downloading</b>",
-        f"",
+        f"{spin}  <b>DOWNLOADING</b>\n",
         f"<b>{title}</b>",
-        f"🎬 {quality}",
-        f"",
-        f"<code>{bar}</code> <b>{pct:.1f}%</b>",
-        f"",
-        f"{size_line}  ⚡ {speed_str}",
-        f"⏱ {_format_time(elapsed)}  ⏳ ETA: {eta_str}",
+        f"🎞 {quality}\n",
+        f"<code>{bar}</code>  <b>{pct:.1f}%</b>\n",
+        f"{size_line}  ·  ⚡ {speed_str}",
+        f"⏱ {_format_time(elapsed)}  ·  ETA: {eta_str}",
     ]
     return "\n".join(lines)
 
@@ -324,15 +309,12 @@ def _upload_progress_text(title: str, quality: str, current: float, total: float
     eta_str = _calc_eta(pct, elapsed) if pct > 0 and elapsed > 0 else "calculating..."
 
     lines = [
-        f"{spin} <b>⬆️ Uploading to Telegram</b>",
-        f"",
+        f"{spin}  <b>UPLOADING</b>\n",
         f"<b>{title}</b>",
-        f"🎬 {quality}",
-        f"",
-        f"<code>{bar}</code> <b>{pct:.1f}%</b>",
-        f"",
+        f"🎞 {quality}\n",
+        f"<code>{bar}</code>  <b>{pct:.1f}%</b>\n",
         f"📦 {_format_size(current)} / {_format_size(total)}",
-        f"⚡ {speed_str}  ⏳ ETA: {eta_str}",
+        f"⚡ {speed_str}  ·  ETA: {eta_str}",
     ]
     return "\n".join(lines)
 
@@ -341,12 +323,12 @@ def _done_text(title: str, quality: str, size_bytes: float, elapsed: float) -> s
     bar = _progress_bar(100)
     avg_speed = size_bytes / elapsed if elapsed > 0 else 0
     return (
-        f"✅ <b>Upload Complete!</b>\n\n"
+        f"✦  <b>COMPLETE</b>\n\n"
         f"<b>{title}</b>\n"
-        f"🎬 {quality}\n\n"
-        f"<code>{bar}</code> <b>100%</b>\n\n"
-        f"📦 {_format_size(size_bytes)}  ⚡ avg {_format_speed(avg_speed)}\n"
-        f"⏱ Total: {_format_time(elapsed)}"
+        f"🎞 {quality}\n\n"
+        f"<code>{bar}</code>  <b>100%</b>\n\n"
+        f"📦 {_format_size(size_bytes)}  ·  ⚡ {_format_speed(avg_speed)}\n"
+        f"⏱ {_format_time(elapsed)}"
     )
 
 
@@ -382,7 +364,7 @@ def cancel_markup_for(job_id: str | None) -> InlineKeyboardMarkup | None:
     """
     if not job_id:
         return None
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel Download", callback_data=f"cendl:{job_id}")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("✕ Cancel", callback_data=f"cendl:{job_id}")]])
 
 
 def _get_origin(url: str) -> str:
@@ -1315,9 +1297,8 @@ async def fix_or_verify_video_resolution(
             if progress_msg:
                 try:
                     await progress_msg.edit_text(
-                        f"⚙️ <b>Optimizing Resolution</b>\n"
-                        f"┌ 🎬 Downscaling to requested {target_height}p...\n"
-                        f"└ ⏳ Please wait...",
+                        f"⚙  <b>OPTIMIZING</b>\n\n"
+                        f"Downscaling to {target_height}p…",
                         parse_mode=enums.ParseMode.HTML,
                     )
                 except Exception:
@@ -1390,9 +1371,9 @@ async def _maybe_unzip_download(path: str, progress_msg=None, title="", job_id: 
         if progress_msg:
             try:
                 await progress_msg.edit_text(
-                    f"📦 <b>Extracting archive…</b>\n"
-                    f"┌ 📺 {title}\n"
-                    f"└ ⏳ Unpacking video file from ZIP",
+                    f"◌  <b>EXTRACTING</b>\n\n"
+                    f"<b>{title}</b>\n"
+                    f"<i>Unpacking video from archive…</i>",
                     parse_mode=enums.ParseMode.HTML,
                     reply_markup=cancel_markup_for(job_id),
                 )
@@ -1542,11 +1523,10 @@ async def download_media(
                     if progress_msg:
                         try:
                             await progress_msg.edit_text(
-                                f"⚠️ <b>Large file notice</b>\n"
-                                f"┌ 📺 {title}\n"
-                                f"├ 🎬 {quality}\n"
-                                f"└ 📦 Source is sending ~{size_mb(pre['size'])} MB — larger than a typical {quality} episode.\n"
-                                f"<i>Downloading anyway… final file may be smaller after processing.</i>",
+                                f"⚠  <b>LARGE FILE</b>\n\n"
+                                f"<b>{title}</b>\n"
+                                f"🎞 {quality}  ·  ~{size_mb(pre['size'])} MB\n\n"
+                                f"<i>Downloading anyway — final size may differ.</i>",
                                 parse_mode=enums.ParseMode.HTML,
                                 reply_markup=cancel_markup_for(job_id),
                             )
@@ -2004,9 +1984,9 @@ async def download_and_upload(
                     except Exception:
                         pass
                 await progress_msg.edit_text(
-                    f"❌ <b>Quality Unavailable</b>\n"
-                    f"┌ 📺 {title}\n"
-                    f"└ 💔 No exact {quality} stream on this source — trying next source...",
+                    f"✕  <b>QUALITY UNAVAILABLE</b>\n\n"
+                    f"<b>{title}</b>\n"
+                    f"<i>No exact {quality} stream — trying next source…</i>",
                     parse_mode=enums.ParseMode.HTML)
                 return False, None
             if resolved_var and resolved_var != stream_url:
@@ -2028,9 +2008,9 @@ async def download_and_upload(
                 except Exception:
                     pass
             await progress_msg.edit_text(
-                f"❌ <b>Download Failed</b>\n"
-                f"┌ 📺 {title}\n"
-                f"└ 💔 Could not download from server",
+                f"✕  <b>DOWNLOAD FAILED</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"<i>Could not download from server.</i>",
                 parse_mode=enums.ParseMode.HTML)
             return False, None
 
@@ -2045,9 +2025,9 @@ async def download_and_upload(
                 except Exception:
                     pass
             await progress_msg.edit_text(
-                f"❌ <b>Download Failed</b>\n"
-                f"┌ 📺 {title}\n"
-                f"└ 💔 File is empty",
+                f"✕  <b>DOWNLOAD FAILED</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"<i>Downloaded file is empty.</i>",
                 parse_mode=enums.ParseMode.HTML)
             return False, None
 
@@ -2078,10 +2058,10 @@ async def download_and_upload(
                     pass
 
             await progress_msg.edit_text(
-                f"❌ <b>Download Corrupted / Invalid</b>\n"
-                f"┌ 📺 {title}\n"
-                f"├ ⚠️ Reason: {val_err[:80]}\n"
-                f"└ 🔄 Discarded corrupted file, retrying fallback...",
+                f"✕  <b>CORRUPTED FILE</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"<i>{val_err[:80]}</i>\n\n"
+                f"<i>Discarded — retrying fallback…</i>",
                 parse_mode=enums.ParseMode.HTML)
             return False, None
 
@@ -2108,10 +2088,10 @@ async def download_and_upload(
                     pass
 
             await progress_msg.edit_text(
-                f"❌ <b>Incorrect Quality Downloaded</b>\n"
-                f"┌ 📺 {title}\n"
-                f"├ ⚠️ Reason: {res_err[:80]}\n"
-                f"└ 🔄 Discarded wrong resolution, retrying fallback...",
+                f"✕  <b>WRONG RESOLUTION</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"<i>{res_err[:80]}</i>\n\n"
+                f"<i>Discarded — retrying fallback…</i>",
                 parse_mode=enums.ParseMode.HTML)
             return False, None
 
@@ -2209,10 +2189,10 @@ async def download_and_upload(
                 except Exception:
                     pass
             await progress_msg.edit_text(
-                f"⚠️ <b>File Too Large</b>\n"
-                f"┌ 📺 {title}\n"
-                f"├ 💾 {_format_size(file_size)} (max 2 GB)\n"
-                f"└ 💡 Try a lower quality",
+                f"⚠  <b>FILE TOO LARGE</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"📦 {_format_size(file_size)} — exceeds 2 GB limit.\n\n"
+                f"<i>Try a lower quality.</i>",
                 parse_mode=enums.ParseMode.HTML)
             return False, None
 
@@ -2275,11 +2255,10 @@ async def download_and_upload(
             target_upload_chat = None
 
         await progress_msg.edit_text(
-            f"📤 <b>Uploading to Telegram</b>\n"
-            f"┌ 📺 {title}\n"
-            f"├ 🎬 Quality: {quality}\n"
-            f"├ 💾 Size: {_format_size(file_size)}\n"
-            f"└ 🔄 Starting upload...",
+            f"⬆  <b>UPLOADING</b>\n\n"
+            f"<b>{title}</b>\n"
+            f"🎞 {quality}  ·  📦 {_format_size(file_size)}\n\n"
+            f"<i>Starting upload…</i>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=cancel_markup_for(job_id))
 
@@ -2300,11 +2279,10 @@ async def download_and_upload(
         if dump_channel_id:
             try:
                 await progress_msg.edit_text(
-                    f"📤 <b>Uploading to Dump Channel</b>\n"
-                    f"┌ 📺 {title}\n"
-                    f"├ 🎬 Quality: {quality} ({upload_mode.upper()})\n"
-                    f"├ 💾 Size: {_format_size(file_size)}\n"
-                    f"└ 🔄 Storing media in cache...",
+                    f"⬆  <b>CACHING</b>\n\n"
+                    f"<b>{title}</b>\n"
+                    f"🎞 {quality}  ·  📦 {_format_size(file_size)}\n\n"
+                    f"<i>Storing in dump channel…</i>",
                     parse_mode=enums.ParseMode.HTML,
                     reply_markup=cancel_markup_for(job_id))
                 if upload_mode == "document":
@@ -2313,7 +2291,7 @@ async def download_and_upload(
                         document=output_path,
                         thumb=thumb_path,
                         file_name=filename,
-                        caption=f"📺 {title} [{quality}] #dump",
+                        caption=f"{title}  ·  {quality}  #dump",
                         progress=_upload_progress,
                         force_document=True,
                     )
@@ -2324,7 +2302,7 @@ async def download_and_upload(
                             video=output_path,
                             thumb=thumb_path,
                             file_name=filename,
-                            caption=f"📺 {title} [{quality}] #dump",
+                            caption=f"{title}  ·  {quality}  #dump",
                             duration=vid_duration,
                             width=vid_width,
                             height=vid_height,
@@ -2337,7 +2315,7 @@ async def download_and_upload(
                             document=output_path,
                             thumb=thumb_path,
                             file_name=filename,
-                            caption=f"📺 {title} [{quality}] #dump",
+                            caption=f"{title}  ·  {quality}  #dump",
                             progress=_upload_progress,
                         )
                 if dump_msg:
@@ -2488,12 +2466,10 @@ async def download_and_upload(
                 await client.send_message(
                     chat_id=dump_channel_id,
                     text=(
-                        f"✅ <b>Upload Complete Notice</b>\n"
-                        f"┌ 📺 <b>Title:</b> {html.escape(title)}\n"
-                        f"├ 🎬 <b>Quality:</b> <code>{quality}</code>\n"
-                        f"├ 📦 <b>Size:</b> {_format_size(file_size)}\n"
-                        f"├ ⏱ <b>Total Time:</b> {_format_time(total_time)}\n"
-                        f"└ 📁 <b>Mode:</b> <code>{upload_mode.upper()}</code>"
+                        f"✦  <b>CACHED</b>\n\n"
+                        f"<b>{html.escape(title)}</b>\n"
+                        f"🎞 <code>{quality}</code>  ·  📦 {_format_size(file_size)}\n"
+                        f"⏱ {_format_time(total_time)}  ·  📁 {upload_mode.upper()}"
                     ),
                     parse_mode=enums.ParseMode.HTML,
                 )
@@ -2518,9 +2494,9 @@ async def download_and_upload(
                 pass
         try:
             await progress_msg.edit_text(
-                f"❌ <b>Error</b>\n"
-                f"┌ 📺 {title}\n"
-                f"└ 💔 {str(e)[:200]}",
+                f"✕  <b>ERROR</b>\n\n"
+                f"<b>{title}</b>\n"
+                f"<i>{str(e)[:200]}</i>",
                 parse_mode=enums.ParseMode.HTML)
         except Exception:
             pass

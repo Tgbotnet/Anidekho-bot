@@ -54,10 +54,10 @@ def test_individual_episode_caption_separates_audio_quality_and_episode():
         "S1E01",
     )
 
-    assert "📺 <b>Smoking Behind the Supermarket with You &amp; Friends</b>" in caption
-    assert "🌐 <b>Hindi Dubbed</b>" in caption
-    assert "🎞 <b>1080P</b>" in caption
-    assert "📺 <code>S01 · EP 01</code>" in caption
+    assert "📺" in caption and "Smoking Behind the Supermarket with You &amp; Friends</b>" in caption
+    assert "🌐 Hindi Dubbed" in caption
+    assert "🎞 1080P" in caption
+    assert "<code>S01 · EP 01</code>" in caption
 
 
 def test_streaming_thumbnail_renders_a_mobile_widescreen_card(tmp_path: Path):

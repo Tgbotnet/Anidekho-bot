@@ -48,7 +48,7 @@ async def handle_text(client: Client, message: Message):
 async def do_search(client: Client, message: Message, query: str):
     """Execute anime search and display result buttons."""
     user = message.from_user
-    msg = await message.reply_text("🔍 Searching the library…")
+    msg = await message.reply_text("🔍  Searching…")
 
     # Log the search
     if bot.logger.bot_logger and user:
@@ -58,9 +58,9 @@ async def do_search(client: Client, message: Message, query: str):
         results = await api.search(query)
         if not results:
             try:
-                await msg.edit_text("🚫 No results — try another spelling or the original title.")
+                await msg.edit_text("✕  No results — try another spelling or the original title.")
             except Exception:
-                await message.reply_text("🚫 No results — try another spelling or the original title.")
+                await message.reply_text("✕  No results — try another spelling or the original title.")
             return
 
         diag_prefix = ""

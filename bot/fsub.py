@@ -164,36 +164,33 @@ async def check_fsub(
     b_user = bot_username.username if bot_username and bot_username.username else "bot"
     retry_url = f"https://t.me/{b_user}?start={retry_param}" if retry_param else f"https://t.me/{b_user}?start=start"
 
+    from bot.emojis import LINE
+
     if fsub_mod:
-        # Issue #7: Timer Mode ON -> Timer Link Only.
-        # NEVER fall back to permanent invite link!
         invite_url = await create_timer_invite_link(client, fsub_chan, expire_seconds=120, name="FSub 2m Link")
 
         if not invite_url:
-            # Timer link generation failed -> show ONLY "Try Again" button
             log.warning("Timer link generation failed for FSub channel %s. Showing Try Again button.", fsub_chan)
-            fail_buttons = [[InlineKeyboardButton("🔄 Try Again", url=retry_url)]]
+            fail_buttons = [[InlineKeyboardButton("↻ Try Again", url=retry_url)]]
             fail_text = (
-                "⚠️ <b>Could Not Generate Temporary Invite Link</b>\n\n"
-                "Unable to create a 2-minute expiring link for our channel right now.\n\n"
-                "Please click the <b>Try Again</b> button below to re-generate your link!"
+                f"<b>⚠  LINK UNAVAILABLE</b>\n{LINE}\n\n"
+                "Could not generate a temporary invite link right now.\n\n"
+                "<i>Tap <b>Try Again</b> to retry.</i>"
             )
             return False, fail_text, InlineKeyboardMarkup(fail_buttons)
 
-        # Timer link generated successfully
         buttons = [
-            [InlineKeyboardButton("📢 Join Channel", url=invite_url)],
-            [InlineKeyboardButton("🔄 Try Again", url=retry_url)],
+            [InlineKeyboardButton("📡  Join Channel", url=invite_url)],
+            [InlineKeyboardButton("↻ Try Again", url=retry_url)],
         ]
         text = (
-            "📢 <b>Please Join Our Channel to Continue!</b>\n\n"
-            "You must be a member of our channel to download files or view content.\n\n"
-            "⏳ <i>Note: This invite link is temporary and will automatically expire in <b>2 minutes</b>!</i>\n\n"
-            "After joining, click the <b>Try Again</b> button below!"
+            f"<b>🔒  JOIN TO CONTINUE</b>\n{LINE}\n\n"
+            "You need to be a channel member to access content.\n\n"
+            "<blockquote>⏳ This invite link expires in <b>2 minutes</b>.\n"
+            "Join first, then tap <b>Try Again</b>.</blockquote>"
         )
         return False, await _custom_prompt(db, text, client, user_id), InlineKeyboardMarkup(buttons)
 
-    # Standard link mode (Timer Mode OFF)
     invite_url = None
     if isinstance(fsub_chan, str) and not str(fsub_chan).startswith("-"):
         invite_url = f"https://t.me/{fsub_chan.lstrip('@')}"
@@ -202,13 +199,13 @@ async def check_fsub(
 
     buttons = []
     if invite_url:
-        buttons.append([InlineKeyboardButton("📢 Join Channel", url=invite_url)])
-    buttons.append([InlineKeyboardButton("🔄 Try Again", url=retry_url)])
+        buttons.append([InlineKeyboardButton("📡  Join Channel", url=invite_url)])
+    buttons.append([InlineKeyboardButton("↻ Try Again", url=retry_url)])
 
     text = (
-        "📢 <b>Please Join Our Channel to Continue!</b>\n\n"
-        "You must be a member of our channel to download files or view content.\n\n"
-        "After joining, click the <b>Try Again</b> button below!"
+        f"<b>🔒  JOIN TO CONTINUE</b>\n{LINE}\n\n"
+        "You need to be a channel member to access content.\n\n"
+        "<i>Join the channel, then tap <b>Try Again</b>.</i>"
     )
 
     return False, await _custom_prompt(db, text, client, user_id), InlineKeyboardMarkup(buttons)

@@ -47,13 +47,13 @@ def test_keyboard_callback_data_within_64_bytes():
         for btn in row:
             cb = btn.callback_data
             assert len(cb.encode("utf-8")) <= 64, f"Callback data too long: {cb}"
-            if btn.text.startswith("Ep "):
-                ep_callbacks[btn.text] = cb
+            if btn.text.strip().isdigit():
+                ep_callbacks[btn.text.strip()] = cb
 
-    # Check Ep 1 vs Ep 6 callbacks are different
-    assert "Ep 1" in ep_callbacks
-    assert "Ep 6" in ep_callbacks
-    assert ep_callbacks["Ep 1"] != ep_callbacks["Ep 6"], "Ep 1 and Ep 6 buttons must have distinct callback data!"
+    # Check episode 1 vs 6 callbacks are different
+    assert "1" in ep_callbacks
+    assert "6" in ep_callbacks
+    assert ep_callbacks["1"] != ep_callbacks["6"], "Ep 1 and Ep 6 buttons must have distinct callback data!"
 
     # Verify that quality picker for Ep 6 stays within 64 bytes
     ep6_slug = f"{series_slug}-2x6"

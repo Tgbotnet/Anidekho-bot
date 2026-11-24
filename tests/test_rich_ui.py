@@ -30,11 +30,11 @@ class _Series:
 def test_welcome_uses_native_rich_blocks_and_keeps_legacy_html():
     screen = welcome_screen("<a href='tg://user?id=42'>A & B</a>")
 
-    assert "<h1>🍿 AnimeDekho</h1>" in screen.rich_text
+    assert "<h1>A N I M E D E K H O</h1>" in screen.rich_text
     assert "<details><summary>How it works</summary>" in screen.rich_text
     assert "<ul>" in screen.rich_text
     assert "<h1>" not in screen.text
-    assert screen.text.startswith("🍿 <b>AnimeDekho</b>")
+    assert screen.text.startswith("<b>A N I M E D E K H O</b>")
 
 
 def test_dynamic_screen_content_is_html_escaped():
@@ -43,7 +43,7 @@ def test_dynamic_screen_content_is_html_escaped():
     assert "Sato-san &amp; Me" in screen.rich_text
     assert "Source &lt;unsafe&gt;" in screen.rich_text
     assert "A quiet &lt;school&gt; life &amp; a surprising smile." in screen.rich_text
-    assert "<details><summary>About this series</summary>" in screen.rich_text
+    assert "<details><summary>Synopsis</summary>" in screen.rich_text
 
     search = search_screen("A & B <test>", 3)
     assert "A &amp; B &lt;test&gt;" in search.rich_text
@@ -63,7 +63,7 @@ def test_multi_quality_screen_marks_native_checkboxes():
     assert '<input type="checkbox" checked>720p (HD)' in screen.rich_text
     assert '<input type="checkbox" checked>4K (UHD)' in screen.rich_text
     assert '<input type="checkbox">480p (SD)' in screen.rich_text
-    assert "720p, 4K" in screen.text
+    assert "720p · 4K" in screen.text
 
 
 @pytest.mark.anyio

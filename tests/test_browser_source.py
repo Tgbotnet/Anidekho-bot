@@ -89,7 +89,7 @@ async def test_cmd_browser_source_bare():
     await cmd_browser_source(client, message)
     message.reply_text.assert_called_once()
     call_args = message.reply_text.call_args
-    assert "Browse Recent Anime Releases by Source" in call_args[0][0]
+    assert "BROWSE BY SOURCE" in call_args[0][0]
     assert call_args[1]["reply_markup"] is not None
 
 
@@ -134,7 +134,7 @@ async def test_browser_source_callback_menu_and_page():
 
     await browser_source_callback(client, query)
     query.message.edit_text.assert_called_once()
-    assert "Browse Recent Anime Releases by Source" in query.message.edit_text.call_args[0][0]
+    assert "BROWSE BY SOURCE" in query.message.edit_text.call_args[0][0]
 
     # Test bs:ToonFlix:2
     query2 = MagicMock(spec=CallbackQuery)

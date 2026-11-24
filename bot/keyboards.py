@@ -1,4 +1,8 @@
-"""Inline keyboard builders — keeps handlers clean."""
+"""Inline keyboard builders — Netflix/Crunchyroll dark-cinematic theme.
+
+Clean, spacious button layouts with minimal emoji.  Labels use
+typographic accents (· ▸ ◂) instead of cluttered pictograms.
+"""
 
 from __future__ import annotations
 from bot.telegram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -10,12 +14,12 @@ from api.models import (
 from config.settings import settings
 from utils.helpers import short_slug
 from bot.slug_store import pack_episode_slug, pack_series_slug, pack_slug
+from bot.emojis import DOT
 
 S = settings.bot
 
 
 def _safe_cb(data: str) -> str:
-    """Ensure callback_data is within Telegram's 64-byte limit."""
     encoded = data.encode("utf-8")
     if len(encoded) <= 64:
         return data
@@ -23,44 +27,52 @@ def _safe_cb(data: str) -> str:
 
 
 def _safe_url_btn(label: str, url: str) -> InlineKeyboardButton | None:
-    """Create a URL button only if the URL is valid. Returns None if invalid."""
     if url and url.startswith("https://"):
         return InlineKeyboardButton(label, url=url)
     return None
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Main Menu
+# ═══════════════════════════════════════════════════════════════════════
+
 def main_menu(invite_link: str | None = None) -> InlineKeyboardMarkup:
     buttons = [
         [
-            InlineKeyboardButton("📺 Recent Series", callback_data="rp:1"),
-            InlineKeyboardButton("🌐 Browse Sources", callback_data="bs:menu"),
+            InlineKeyboardButton("▸ Recent", callback_data="rp:1"),
+            InlineKeyboardButton("▸ Sources", callback_data="bs:menu"),
+            InlineKeyboardButton("▸ Genres", callback_data="m:genres"),
         ],
-        [InlineKeyboardButton("📂 Browse Genres", callback_data="m:genres")],
     ]
     if invite_link:
-        buttons.append([InlineKeyboardButton("📢 Join the Channel ↗", url=invite_link)])
+        buttons.append([InlineKeyboardButton("📡  Join Channel", url=invite_link)])
     return InlineKeyboardMarkup(buttons)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Source Browser
+# ═══════════════════════════════════════════════════════════════════════
+
+_SOURCE_BADGES = {
+    "AnimeDekho": "🍿",
+    "DeadToons": "💀",
+    "ToonFlix": "⚡",
+    "AnimeDrive": "🚗",
+    "AnimeDubHindi": "🎙",
+    "ToonWorld4All": "🌍",
+    "RareAnimes": "💎",
+    "TOONo": "🎭",
+    "ToonAnime": "📺",
+    "4KHDHub": "🎬",
+}
+
+
 def browse_source_menu(sources: list[str] | list[tuple[str, str, str]]) -> InlineKeyboardMarkup:
-    """Keyboard for selecting a source to browse recent releases."""
     buttons = []
-    source_emojis = {
-        "AnimeDekho": "🍿",
-        "DeadToons": "💀",
-        "ToonFlix": "⚡",
-        "AnimeDrive": "🚗",
-        "AnimeDubHindi": "🎙️",
-        "ToonWorld4All": "🌍",
-        "RareAnimes": "💎",
-        "TOONo": "🎭",
-        "ToonAnime": "📺",
-        "4KHDHub": "🎬",
-    }
     row = []
     for item in sources:
         name = item[0] if isinstance(item, (tuple, list)) else item
-        emoji = item[2] if isinstance(item, (tuple, list)) and len(item) > 2 else source_emojis.get(name, "🎬")
+        emoji = item[2] if isinstance(item, (tuple, list)) and len(item) > 2 else _SOURCE_BADGES.get(name, "🎬")
         cb = _safe_cb(f"bs:{name}:1")
         row.append(InlineKeyboardButton(f"{emoji} {name}", callback_data=cb))
         if len(row) == 2:
@@ -78,7 +90,6 @@ def browse_source_page(
     page: int,
     has_next: bool = True,
 ) -> InlineKeyboardMarkup:
-    """Paginated listing of recent releases from a specific source."""
     buttons = []
     for it in items[: S.items_per_page]:
         cb = _safe_cb(f"sr:{pack_series_slug(it.slug)}")
@@ -86,34 +97,41 @@ def browse_source_page(
         tag = f" [{source_name}]"
         if title.endswith(tag):
             title = title[:-len(tag)]
-        buttons.append([InlineKeyboardButton(f"📺 {title[:45]}", callback_data=cb)])
+        buttons.append([InlineKeyboardButton(f"▸ {title[:44]}", callback_data=cb)])
 
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=_safe_cb(f"bs:{source_name}:{page - 1}")))
+        nav.append(InlineKeyboardButton("◂ Prev", callback_data=_safe_cb(f"bs:{source_name}:{page - 1}")))
     if has_next:
-        nav.append(InlineKeyboardButton("Next ➡️", callback_data=_safe_cb(f"bs:{source_name}:{page + 1}")))
+        nav.append(InlineKeyboardButton("Next ▸", callback_data=_safe_cb(f"bs:{source_name}:{page + 1}")))
     if nav:
         buttons.append(nav)
 
     buttons.append([
-        InlineKeyboardButton("🌐 Switch Source", callback_data="bs:menu"),
+        InlineKeyboardButton("↻ Sources", callback_data="bs:menu"),
         _menu_btn(),
     ])
     return InlineKeyboardMarkup(buttons)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Search Results
+# ═══════════════════════════════════════════════════════════════════════
 
 def search_results(results: list[SearchResult]) -> InlineKeyboardMarkup:
     buttons = []
     for r in results[: S.max_search_results]:
         prefix = "sr" if r.is_series else "mr"
-        emoji = "📺" if r.is_series else "🎬"
+        icon = "📺" if r.is_series else "🎬"
         cb = _safe_cb(f"{prefix}:{pack_slug(r.slug)}")
-        buttons.append([InlineKeyboardButton(f"{emoji} {r.title[:45]}", callback_data=cb)])
+        buttons.append([InlineKeyboardButton(f"{icon}  {r.title[:44]}", callback_data=cb)])
     buttons.append([_menu_btn()])
     return InlineKeyboardMarkup(buttons)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Listings (generic paginated)
+# ═══════════════════════════════════════════════════════════════════════
 
 def listing_page(
     items: list[SearchResult],
@@ -126,17 +144,21 @@ def listing_page(
     buttons = []
     for it in items[: S.items_per_page]:
         cb = _safe_cb(f"{item_prefix}:{pack_slug(it.slug)}")
-        buttons.append([InlineKeyboardButton(f"{emoji} {it.title[:45]}", callback_data=cb)])
+        buttons.append([InlineKeyboardButton(f"{emoji}  {it.title[:44]}", callback_data=cb)])
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"{prefix}:{page - 1}"))
+        nav.append(InlineKeyboardButton("◂ Prev", callback_data=f"{prefix}:{page - 1}"))
     if page < max_page:
-        nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"{prefix}:{page + 1}"))
+        nav.append(InlineKeyboardButton("Next ▸", callback_data=f"{prefix}:{page + 1}"))
     if nav:
         buttons.append(nav)
     buttons.append([_menu_btn()])
     return InlineKeyboardMarkup(buttons)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Season Picker
+# ═══════════════════════════════════════════════════════════════════════
 
 def season_picker(series: Series) -> InlineKeyboardMarkup:
     buttons = []
@@ -145,24 +167,27 @@ def season_picker(series: Series) -> InlineKeyboardMarkup:
     for sn in sorted(series.seasons.keys()):
         ep_count = series.seasons[sn].episode_count
         cb = _safe_cb(f"se:{ss}:{sn}")
-        row.append(InlineKeyboardButton(f"S{sn} ({ep_count}ep)", callback_data=cb))
+        row.append(InlineKeyboardButton(f"S{sn} · {ep_count}ep", callback_data=cb))
         if len(row) >= S.seasons_per_row:
             buttons.append(row)
             row = []
     if row:
         buttons.append(row)
-    # Batch download buttons per season
     for sn in sorted(series.seasons.keys()):
         cb = _safe_cb(f"bat:{ss}:{sn}")
         buttons.append([InlineKeyboardButton(
-            f"📥 Batch Download S{sn}", callback_data=cb
+            f"⬇  Batch S{sn}", callback_data=cb
         )])
     buttons.append([
-        InlineKeyboardButton("🔙 Back", callback_data="rp:1"),
+        InlineKeyboardButton("◂ Back", callback_data="rp:1"),
         _menu_btn(),
     ])
     return InlineKeyboardMarkup(buttons)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Episode Picker
+# ═══════════════════════════════════════════════════════════════════════
 
 def episode_picker(
     series_slug: str,
@@ -173,7 +198,7 @@ def episode_picker(
     row = []
     for ep in episodes:
         cb = _safe_cb(f"ep:{pack_episode_slug(ep.slug, season, ep.number)}")
-        row.append(InlineKeyboardButton(f"Ep {ep.number}", callback_data=cb))
+        row.append(InlineKeyboardButton(f"{ep.number}", callback_data=cb))
         if len(row) >= S.episodes_per_row:
             buttons.append(row)
             row = []
@@ -182,43 +207,46 @@ def episode_picker(
     ss = pack_series_slug(series_slug)
     cb = _safe_cb(f"bat:{ss}:{season}")
     buttons.append([InlineKeyboardButton(
-        f"📥 Batch Download S{season}", callback_data=cb
+        f"⬇  Batch S{season}", callback_data=cb
     )])
     buttons.append([
-        InlineKeyboardButton("🔙 Seasons", callback_data=_safe_cb(f"sr:{ss}")),
+        InlineKeyboardButton("◂ Seasons", callback_data=_safe_cb(f"sr:{ss}")),
         _menu_btn(),
     ])
     return InlineKeyboardMarkup(buttons)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Quality Pickers
+# ═══════════════════════════════════════════════════════════════════════
+
 QUALITY_CODE_MAP = {
-    "4": ("480p", "480p (SD)"),
-    "7": ("720p", "720p (HD)"),
-    "1": ("1080p", "1080p (FHD)"),
-    "k": ("4K", "4K (UHD)"),
+    "4": ("480p", "480p  SD"),
+    "7": ("720p", "720p  HD"),
+    "1": ("1080p", "1080p  FHD"),
+    "k": ("4K", "4K  UHD"),
 }
 
 
 def batch_quality_picker(series_slug: str, season: int) -> InlineKeyboardMarkup:
-    """Quality selection for batch download — supports single, all, and multi-select."""
     buttons = []
     ss = pack_series_slug(series_slug)
     row: list[InlineKeyboardButton] = []
-    for q in settings.site.default_qualities:  # ["480p", "720p", "1080p"]
+    for q in settings.site.default_qualities:
         cb = _safe_cb(f"bq:{ss}:{season}:{q}")
-        row.append(InlineKeyboardButton(f"📥 {q}", callback_data=cb))
+        row.append(InlineKeyboardButton(f"⬇ {q}", callback_data=cb))
         if len(row) >= 2:
             buttons.append(row)
             row = []
     if row:
-        row.append(InlineKeyboardButton("📦 All Qualities", callback_data=_safe_cb(f"bq:{ss}:{season}:all")))
+        row.append(InlineKeyboardButton("⬇ All", callback_data=_safe_cb(f"bq:{ss}:{season}:all")))
         buttons.append(row)
     else:
-        buttons.append([InlineKeyboardButton("📦 All Qualities", callback_data=_safe_cb(f"bq:{ss}:{season}:all"))])
+        buttons.append([InlineKeyboardButton("⬇ All Qualities", callback_data=_safe_cb(f"bq:{ss}:{season}:all"))])
 
-    buttons.append([InlineKeyboardButton("✨ Multi-Select Qualities", callback_data=_safe_cb(f"mq_o:bq:{season}:{ss}"))])
+    buttons.append([InlineKeyboardButton("✦ Multi-Select", callback_data=_safe_cb(f"mq_o:bq:{season}:{ss}"))])
     buttons.append([
-        InlineKeyboardButton("🔙 Cancel", callback_data=_safe_cb(f"se:{ss}:{season}")),
+        InlineKeyboardButton("◂ Cancel", callback_data=_safe_cb(f"se:{ss}:{season}")),
         _menu_btn(),
     ])
     return InlineKeyboardMarkup(buttons)
@@ -230,42 +258,40 @@ def quality_picker(
     back_cb: str,
     is_movie: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Show quality buttons. Marks available ones with ✅, unavailable with ⚡ (will use closest)."""
     buttons = []
     prefix = "mdl" if is_movie else "dl"
     ss = pack_slug(slug)
 
-    default_q = settings.site.default_qualities  # ["480p", "720p", "1080p"]
-
-    # Normalize detected qualities for comparison
+    default_q = settings.site.default_qualities
     detected = {q.lower() for q in qualities} if qualities else set()
 
     row: list[InlineKeyboardButton] = []
     for q in default_q:
         cb = _safe_cb(f"{prefix}:{q}:{ss}")
         available = q in detected or "auto" in detected
-        if q == "1080p":
-            label = f"{'📥' if available else '⚡'} 1080p (FHD)"
+        icon = "⬇" if available else "⚡"
+        if q.lower() in ("4k", "2160p"):
+            label = f"{icon} 4K · UHD"
+        elif q == "1080p":
+            label = f"{icon} 1080p · FHD"
         elif q == "720p":
-            label = f"{'📥' if available else '⚡'} 720p (HD)"
+            label = f"{icon} 720p · HD"
         elif q == "480p":
-            label = f"{'📥' if available else '⚡'} 480p (SD)"
-        elif q.lower() in ("4k", "2160p"):
-            label = f"{'📥' if available else '✨'} 4K (UHD)"
+            label = f"{icon} 480p · SD"
         else:
-            label = f"{'📥' if available else '⚡'} {q}"
+            label = f"{icon} {q}"
         row.append(InlineKeyboardButton(label, callback_data=cb))
         if len(row) >= 2:
             buttons.append(row)
             row = []
     if row:
-        row.append(InlineKeyboardButton("📦 All Qualities", callback_data=_safe_cb(f"{prefix}:all:{ss}")))
+        row.append(InlineKeyboardButton("⬇ All", callback_data=_safe_cb(f"{prefix}:all:{ss}")))
         buttons.append(row)
     else:
-        buttons.append([InlineKeyboardButton("📦 All Qualities", callback_data=_safe_cb(f"{prefix}:all:{ss}"))])
+        buttons.append([InlineKeyboardButton("⬇ All Qualities", callback_data=_safe_cb(f"{prefix}:all:{ss}"))])
 
-    buttons.append([InlineKeyboardButton("✨ Multi-Select Qualities", callback_data=_safe_cb(f"mq_o:{prefix}:{ss}"))])
-    buttons.append([InlineKeyboardButton("🔙 Back", callback_data=_safe_cb(back_cb)), _menu_btn()])
+    buttons.append([InlineKeyboardButton("✦ Multi-Select", callback_data=_safe_cb(f"mq_o:{prefix}:{ss}"))])
+    buttons.append([InlineKeyboardButton("◂ Back", callback_data=_safe_cb(back_cb)), _menu_btn()])
     return InlineKeyboardMarkup(buttons)
 
 
@@ -275,12 +301,11 @@ def multi_quality_picker(
     mask: str = "471",
     back_cb: str = "",
 ) -> InlineKeyboardMarkup:
-    """Build multi-select quality toggle keyboard."""
     buttons = []
     row: list[InlineKeyboardButton] = []
     for code, (q_val, label) in QUALITY_CODE_MAP.items():
         is_sel = code in mask
-        icon = "✅" if is_sel else "◻️"
+        icon = "●" if is_sel else "○"
         if is_sel:
             new_m = "".join(c for c in mask if c != code) or "none"
         else:
@@ -304,9 +329,9 @@ def multi_quality_picker(
             submit_cb = _safe_cb(f"bq:{s_slug}:{season_str}:{q_str}")
         else:
             submit_cb = _safe_cb(f"{prefix}:{q_str}:{slug_payload}")
-        buttons.append([InlineKeyboardButton(f"🚀 Download Selected ({len(selected_codes)})", callback_data=submit_cb)])
+        buttons.append([InlineKeyboardButton(f"🚀 Download ({len(selected_codes)})", callback_data=submit_cb)])
     else:
-        buttons.append([InlineKeyboardButton("⚠️ Select at least 1 quality", callback_data="mq_empty")])
+        buttons.append([InlineKeyboardButton("⚠ Select at least 1", callback_data="mq_empty")])
 
     if not back_cb:
         if prefix == "bq":
@@ -318,9 +343,13 @@ def multi_quality_picker(
             back_cb = f"mr:{slug_payload}"
         else:
             back_cb = f"ep:{slug_payload}"
-    buttons.append([InlineKeyboardButton("🔙 Back", callback_data=_safe_cb(back_cb)), _menu_btn()])
+    buttons.append([InlineKeyboardButton("◂ Back", callback_data=_safe_cb(back_cb)), _menu_btn()])
     return InlineKeyboardMarkup(buttons)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Genres
+# ═══════════════════════════════════════════════════════════════════════
 
 def genre_list(categories: list[Category]) -> InlineKeyboardMarkup:
     buttons = []
@@ -346,24 +375,26 @@ def category_page(
     buttons = []
     for it in items[: S.items_per_page]:
         prefix = "sr" if it.is_series else "mr"
-        emoji = "📺" if it.is_series else "🎬"
+        icon = "📺" if it.is_series else "🎬"
         cb = _safe_cb(f"{prefix}:{pack_slug(it.slug)}")
-        buttons.append([InlineKeyboardButton(f"{emoji} {it.title[:45]}", callback_data=cb)])
+        buttons.append([InlineKeyboardButton(f"{icon}  {it.title[:44]}", callback_data=cb)])
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton("⬅️", callback_data=_safe_cb(f"ct:{short_slug(cat_slug, 50)}:{page - 1}")))
+        nav.append(InlineKeyboardButton("◂", callback_data=_safe_cb(f"ct:{short_slug(cat_slug, 50)}:{page - 1}")))
     if page < max_page:
-        nav.append(InlineKeyboardButton("➡️", callback_data=_safe_cb(f"ct:{short_slug(cat_slug, 50)}:{page + 1}")))
+        nav.append(InlineKeyboardButton("▸", callback_data=_safe_cb(f"ct:{short_slug(cat_slug, 50)}:{page + 1}")))
     if nav:
         buttons.append(nav)
     buttons.append([
-        InlineKeyboardButton("🔙 Genres", callback_data="m:genres"),
+        InlineKeyboardButton("◂ Genres", callback_data="m:genres"),
         _menu_btn(),
     ])
     return InlineKeyboardMarkup(buttons)
 
 
-# ── Helpers ───────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════
+#  Global
+# ═══════════════════════════════════════════════════════════════════════
 
 def _menu_btn() -> InlineKeyboardButton:
-    return InlineKeyboardButton("🏠 Menu", callback_data="m:main")
+    return InlineKeyboardButton("⌂ Menu", callback_data="m:main")

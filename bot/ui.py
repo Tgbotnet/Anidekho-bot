@@ -1,8 +1,10 @@
 """Native Telegram rich-message UI with a safe HTML compatibility mode.
 
-WZGram 3.1.7 can send Telegram's structured rich messages.  The rest of the
-bot still receives a normal HTML screen, so older frameworks, Telegram
-clients and accounts without rich-message support keep the same navigation.
+Netflix / Crunchyroll dark-cinematic design language:
+  — Clean typography with thin dividers and monospaced accents
+  — Minimal emoji, used only as semantic markers
+  — Blockquote panels for content summaries
+  — Spacious vertical rhythm, never cluttered
 """
 
 from __future__ import annotations
@@ -14,9 +16,14 @@ from typing import Any
 
 from bot.telegram import enums
 from bot.telegram.types import CallbackQuery
+from bot.emojis import LINE, LINE_SHORT, BAR_FILL, BAR_EMPTY, BULLET, DOT
 
 log = logging.getLogger(__name__)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  TelegramScreen — dual rich / HTML fallback container
+# ═══════════════════════════════════════════════════════════════════════
 
 @dataclass(frozen=True, slots=True)
 class TelegramScreen:
@@ -31,7 +38,6 @@ def as_screen(value: TelegramScreen | str) -> TelegramScreen:
 
 
 def _is_rich_compatibility_error(error: Exception) -> bool:
-    """Only retry errors that indicate unavailable rich-message support."""
     if isinstance(error, (AttributeError, TypeError)):
         return True
     message = str(error).upper()
@@ -47,9 +53,7 @@ def _is_rich_compatibility_error(error: Exception) -> bool:
 def _rich_photo(photo: Any) -> list[Any] | None:
     if photo is None:
         return None
-    # Imported lazily so importing UI formatters still works with Pyrogram.
     from bot.telegram import types
-
     return [types.InputRichMessageMedia(
         id="cover",
         media=types.InputMediaPhoto(photo),
@@ -60,6 +64,10 @@ def _with_cover(screen: TelegramScreen) -> str:
     return f'<img src="tg://photo?id=cover"/>\n{screen.rich_text}'
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Screen I/O — reply, send, edit with rich fallback
+# ═══════════════════════════════════════════════════════════════════════
+
 async def reply_screen(
     message: Any,
     screen: TelegramScreen | str,
@@ -67,7 +75,6 @@ async def reply_screen(
     reply_markup: Any = None,
     photo: Any = None,
 ) -> Any:
-    """Reply with a rich screen, optionally embedding a cover image."""
     screen = as_screen(screen)
     if screen.rich_text:
         try:
@@ -106,7 +113,6 @@ async def send_screen(
     reply_markup: Any = None,
     photo: Any = None,
 ) -> Any:
-    """Send a rich screen to a chat without requiring a Message shortcut."""
     screen = as_screen(screen)
     if screen.rich_text:
         try:
@@ -147,7 +153,6 @@ async def edit_screen(
     *,
     reply_markup: Any = None,
 ) -> Any:
-    """Edit either a Message or CallbackQuery into a native rich screen."""
     screen = as_screen(screen)
     if isinstance(target, CallbackQuery):
         editor = target.edit_message_text
@@ -179,84 +184,108 @@ async def edit_screen(
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Welcome / Start
+# ═══════════════════════════════════════════════════════════════════════
+
 def welcome_screen(user_mention: str) -> TelegramScreen:
     fallback = (
-        f"🍿 <b>AnimeDekho</b> — {user_mention}\n\n"
-        "<blockquote><b>Your anime, on demand.</b>\n"
-        "Search any title, pick a quality and I'll deliver it — 480p → 4K, "
-        "Hindi-dubbed series &amp; movies, one tidy post per show.</blockquote>"
+        f"<b>A N I M E D E K H O</b>\n"
+        f"{LINE}\n\n"
+        f"Hey {user_mention} — welcome.\n\n"
+        f"<blockquote>"
+        f"Your personal anime streaming bot.\n"
+        f"Hindi-dubbed series &amp; movies — 480p to 4K —\n"
+        f"search, pick a quality, and it's delivered.</blockquote>\n\n"
+        f"<b>Getting started</b>\n"
+        f"{BULLET} Type any anime name to search\n"
+        f"{BULLET} Browse sources or genres below\n"
+        f"{BULLET} Tap an episode, choose quality, done\n\n"
+        f"<i>{LINE_SHORT}</i>"
     )
     rich = (
-        "<h1>🍿 AnimeDekho</h1>"
-        f"<p>Welcome, {user_mention}.</p>"
-        "<blockquote><b>Your anime, on demand.</b></blockquote>"
-        "<h2>Start watching</h2>"
+        "<h1>A N I M E D E K H O</h1>"
+        f"<p>Hey {user_mention} — welcome.</p>"
+        "<blockquote><b>Your personal anime streaming bot.</b>\n"
+        "Hindi-dubbed series &amp; movies, 480p to 4K.\n"
+        "Search, pick a quality, done.</blockquote>"
+        "<h2>Getting started</h2>"
         "<ul>"
-        "<li>🔎 <b>Find</b> any anime series or movie</li>"
-        "<li>🎞 <b>Choose</b> 480p, 720p, 1080p or 4K</li>"
-        "<li>📥 <b>Download</b> Hindi-dubbed releases in one tap</li>"
+        "<li>Type any anime name to search</li>"
+        "<li>Browse sources or genres below</li>"
+        "<li>Tap an episode, choose quality, done</li>"
         "</ul>"
         "<details><summary>How it works</summary>"
-        "<ol><li>Search for a title or browse a source.</li>"
-        "<li>Select a season and episode.</li>"
-        "<li>Pick one or more video qualities.</li></ol>"
+        "<ol><li>Search for a title or browse a source</li>"
+        "<li>Select a season and episode</li>"
+        "<li>Pick one or more video qualities</li></ol>"
         "</details>"
-        "<footer>Use the buttons below to explore.</footer>"
     )
     return TelegramScreen(fallback, rich)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  About
+# ═══════════════════════════════════════════════════════════════════════
 
 def about_screen() -> TelegramScreen:
     fallback = (
-        "🍿 <b>ABOUT ANIMEDEKHO</b> 🍿\n\n"
-        "<blockquote><b>🤖 Bot:</b> AnimeDekho\n"
-        "<b>⚡ Engine:</b> V3 streaming · multi-audio HLS / DASH\n"
-        "<b>🐍 Framework:</b> WZGram rich messages\n\n"
-        "<b>🎬 Watch</b>\n"
-        "• Netflix-style auto thumbnail on every upload\n"
-        "• 480p → 720p → 1080p → 4K, Hindi dub first\n"
-        "• One master post per anime, updated in place\n\n"
-        "<b>⚙️ Automate</b>\n"
-        "• Auto episode monitor &amp; airing schedules\n"
-        "• Channel auto-mapping &amp; dedicated channels\n"
-        "• Anti-copyright 2-minute invite links &amp; auto-delete\n"
-        "• Optional DOWNLOAD gate behind a second channel</blockquote>\n\n"
-        "<i>Tap below to go back to the menu.</i>"
+        f"<b>A B O U T</b>\n"
+        f"{LINE}\n\n"
+        f"<blockquote>"
+        f"<b>Engine</b> {DOT} V3 Streaming {DOT} HLS / DASH\n"
+        f"<b>Framework</b> {DOT} WZGram {DOT} Rich Messages\n"
+        f"<b>Quality</b> {DOT} 480p {DOT} 720p {DOT} 1080p {DOT} 4K</blockquote>\n\n"
+        f"<b>▸ STREAMING</b>\n"
+        f"{BULLET} Cinematic auto-thumbnails on every upload\n"
+        f"{BULLET} Hindi dub first, multi-audio support\n"
+        f"{BULLET} One master post per series, updated live\n\n"
+        f"<b>▸ AUTOMATION</b>\n"
+        f"{BULLET} Episode monitor &amp; airing schedules\n"
+        f"{BULLET} Channel auto-mapping &amp; dedicated channels\n"
+        f"{BULLET} Secure 2-min expiring invite links\n"
+        f"{BULLET} Optional DOWNLOAD gate\n\n"
+        f"<i>{LINE_SHORT}</i>"
     )
     rich = (
-        "<h1>🍿 About AnimeDekho</h1>"
+        "<h1>About AnimeDekho</h1>"
         "<p>Automated anime discovery and delivery for Telegram.</p>"
-        "<h2>🎬 Watch</h2>"
-        "<ul><li>Branded thumbnail on every upload</li>"
-        "<li>480p, 720p, 1080p and 4K quality choices</li>"
-        "<li>Hindi-dubbed audio and multi-audio downloads</li>"
-        "<li>One up-to-date master post per anime</li></ul>"
-        "<h2>⚙️ Automation</h2>"
+        "<h2>▸ Streaming</h2>"
+        "<ul><li>Cinematic auto-thumbnails on every upload</li>"
+        "<li>480p, 720p, 1080p and 4K quality</li>"
+        "<li>Hindi-dubbed audio, multi-audio downloads</li>"
+        "<li>One master post per series, always up to date</li></ul>"
+        "<h2>▸ Automation</h2>"
         "<ul><li>Episode monitor and airing schedules</li>"
         "<li>Multi-source failover and dedicated channels</li>"
         "<li>Secure expiring invite links and download gates</li></ul>"
-        "<footer>Powered by WZGram rich messages · V3 streaming</footer>"
+        "<footer>V3 Streaming · WZGram Rich Messages</footer>"
     )
     return TelegramScreen(fallback, rich)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Help
+# ═══════════════════════════════════════════════════════════════════════
+
 def help_screen(owner_help: str = "", *, owner: bool = False) -> TelegramScreen:
     fallback = (
-        "📖 <b>AnimeDekho — Help</b>\n\n"
-        "<b>🧭 Everyday</b>\n"
-        "• /start — Main menu\n"
-        "• /search &lt;name&gt; — Search anime or movies\n"
-        "• /browser_source — Browse recently released anime across sources\n"
-        "• /schedule — Today's airing schedule\n"
-        "• /commands — Interactive categorized guide\n"
-        "• /help — This message\n\n"
-        "💡 <i>Just type any anime name in chat to search!</i>"
+        f"<b>H E L P</b>\n"
+        f"{LINE}\n\n"
+        f"<b>▸ EVERYDAY</b>\n"
+        f"{BULLET} /start — Main menu\n"
+        f"{BULLET} /search &lt;name&gt; — Find anime or movies\n"
+        f"{BULLET} /browser_source — Browse recent releases\n"
+        f"{BULLET} /schedule — Today's airing schedule\n"
+        f"{BULLET} /commands — Interactive command guide\n"
+        f"{BULLET} /help — This message\n\n"
+        f"<i>💡 Tip: type any anime name directly to search.</i>"
         f"{owner_help}"
     )
     owner_rich = ""
     if owner:
         owner_rich = (
-            "<details><summary>🎛️ Owner and admin commands</summary>"
+            "<details><summary>▸ Owner &amp; Admin</summary>"
             "<ul><li><code>/settings</code> — Live bot controls</li>"
             "<li><code>/source</code> — Default download source</li>"
             "<li><code>/automonitor</code> — Automatic releases</li>"
@@ -266,28 +295,65 @@ def help_screen(owner_help: str = "", *, owner: bool = False) -> TelegramScreen:
             "</details>"
         )
     rich = (
-        "<h1>📖 AnimeDekho Help</h1>"
-        "<h2>🧭 Everyday commands</h2>"
+        "<h1>Help</h1>"
+        "<h2>▸ Everyday</h2>"
         "<ul><li><code>/start</code> — Main menu</li>"
         "<li><code>/search &lt;name&gt;</code> — Find anime and movies</li>"
         "<li><code>/browser_source</code> — Browse recent releases</li>"
         "<li><code>/schedule</code> — Today's airing schedule</li>"
         "<li><code>/commands</code> — Interactive command guide</li>"
         "<li><code>/help</code> — This guide</li></ul>"
-        "<blockquote>💡 Tip: type any anime name directly in chat to search.</blockquote>"
+        "<blockquote>💡 Type any anime name directly in chat to search.</blockquote>"
         f"{owner_rich}"
-        "<footer>Choose a title, season, episode, then your preferred quality.</footer>"
+        "<footer>Search › Season › Episode › Quality › Download</footer>"
     )
     return TelegramScreen(fallback, rich)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Main Menu
+# ═══════════════════════════════════════════════════════════════════════
+
 def main_menu_screen() -> TelegramScreen:
     return TelegramScreen(
-        "🎌 <b>AnimeDekho Bot</b>\n\nChoose an option:",
-        "<h1>🎌 AnimeDekho</h1><p>What would you like to watch?</p>"
-        "<footer>Browse new releases, sources or genres below.</footer>",
+        (
+            f"<b>A N I M E D E K H O</b>\n"
+            f"{LINE}\n\n"
+            "What would you like to watch?"
+        ),
+        (
+            "<h1>A N I M E D E K H O</h1>"
+            "<p>What would you like to watch?</p>"
+            "<footer>Browse new releases, sources, or genres below.</footer>"
+        ),
     )
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Search
+# ═══════════════════════════════════════════════════════════════════════
+
+def search_screen(query: str, result_count: int, diagnostics: str = "") -> TelegramScreen:
+    safe_query = html.escape(query)
+    fallback = (
+        f"{diagnostics}"
+        f"🔍  <b>RESULTS</b>  {DOT}  <code>{safe_query}</code>\n"
+        f"{LINE}\n\n"
+        f"<i>{result_count} title(s) found — tap to open:</i>"
+    )
+    rich = (
+        "<h1>🔍 Search Results</h1>"
+        f"<p>Results for <b>{safe_query}</b></p>"
+        f"<footer>{result_count} title(s) found {DOT} Tap a result to open it.</footer>"
+    )
+    if diagnostics:
+        rich = f"<details><summary>Admin diagnostics</summary><p>{diagnostics}</p></details>{rich}"
+    return TelegramScreen(fallback, rich)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Listings & Pagination
+# ═══════════════════════════════════════════════════════════════════════
 
 def listing_screen(
     title: str,
@@ -300,52 +366,40 @@ def listing_screen(
     page_text = ""
     rich_page = ""
     if page is not None:
-        page_text = f" — Page {page}" + (f"/{max_page}" if max_page else "")
+        page_text = f"  {DOT}  Page {page}" + (f"/{max_page}" if max_page else "")
         rich_page = f"<p><b>Page {page}</b>" + (f" of {max_page}" if max_page else "") + "</p>"
     return TelegramScreen(
-        f"{icon} <b>{safe_title}</b>{page_text}",
-        f"<h1>{icon} {safe_title}</h1>{rich_page}<footer>Choose a title below.</footer>",
+        f"{icon}  <b>{safe_title}</b>{page_text}\n{LINE}",
+        f"<h1>{icon} {safe_title}</h1>{rich_page}<footer>Select a title below.</footer>",
     )
 
 
-def search_screen(query: str, result_count: int, diagnostics: str = "") -> TelegramScreen:
-    safe_query = html.escape(query)
-    fallback = (
-        f"{diagnostics}🔍 <b>Results for:</b> {safe_query}\n\n"
-        "🎯 <i>Tap a title to open it:</i>"
-    )
-    rich = (
-        "<h1>🔍 Search results</h1>"
-        f"<p>Results for <b>{safe_query}</b></p>"
-        f"<footer>{result_count} title(s) found · Tap a result below to open it.</footer>"
-    )
-    if diagnostics:
-        rich = f"<details><summary>Admin diagnostics</summary><p>{diagnostics}</p></details>{rich}"
-    return TelegramScreen(fallback, rich)
-
+# ═══════════════════════════════════════════════════════════════════════
+#  Sources
+# ═══════════════════════════════════════════════════════════════════════
 
 def sources_menu_text() -> str:
-    return "🌐 <b>Browse Recent Anime Releases by Source</b>\n"
+    return f"🌐  <b>BROWSE BY SOURCE</b>\n{LINE}\n"
 
 
 def sources_screen(sources: list[tuple[str, str, str]]) -> TelegramScreen:
     lines = [
-        "🌐 <b>Browse Recent Anime Releases by Source</b>\n",
-        "Select a source below to browse its newest anime episodes &amp; releases:\n",
+        f"🌐  <b>BROWSE BY SOURCE</b>\n{LINE}\n",
+        "Select a source to explore its latest releases:\n",
     ]
     rich_items = []
     for name, desc, emoji in sources:
-        lines.append(f"• {emoji} <b>{html.escape(name)}</b> — {html.escape(desc)}")
+        lines.append(f"{BULLET} {emoji} <b>{html.escape(name)}</b> — {html.escape(desc)}")
         rich_items.append(
             f"<li>{emoji} <b>{html.escape(name)}</b> — {html.escape(desc)}</li>"
         )
     lines.append(
-        "\n<i>💡 Tip: You can also type <code>/browser_source &lt;source&gt;</code> to jump straight in!</i>"
+        f"\n<i>💡 Tip: <code>/browser_source &lt;source&gt;</code> to jump in directly.</i>"
     )
     rich = (
-        "<h1>🌐 Browse by source</h1>"
-        "<p>Explore the newest episodes and releases from your favourite providers.</p>"
-        f"<details open><summary>Available sources · {len(sources)}</summary>"
+        "<h1>🌐 Browse by Source</h1>"
+        "<p>Explore the latest episodes from your favourite providers.</p>"
+        f"<details open><summary>Available sources {DOT} {len(sources)}</summary>"
         f"<ul>{''.join(rich_items)}</ul></details>"
         "<footer>Tip: /browser_source &lt;source&gt; opens a provider directly.</footer>"
     )
@@ -355,45 +409,58 @@ def sources_screen(sources: list[tuple[str, str, str]]) -> TelegramScreen:
 def source_page_screen(source_name: str, page: int) -> TelegramScreen:
     safe_source = html.escape(source_name)
     return TelegramScreen(
-        f"🌐 <b>{safe_source}</b> — Recently Released Anime\n"
-        f"<i>Page {page} • Tap an anime below to view episodes &amp; download:</i>",
-        f"<h1>🌐 {safe_source}</h1><h2>Recently released anime</h2>"
-        f"<p><b>Page {page}</b></p><footer>Tap a title for episodes and downloads.</footer>",
+        (
+            f"🌐  <b>{safe_source}</b>  {DOT}  Recent Releases\n"
+            f"{LINE}\n\n"
+            f"<i>Page {page} — tap a title for episodes &amp; downloads:</i>"
+        ),
+        (
+            f"<h1>🌐 {safe_source}</h1><h2>Recent Releases</h2>"
+            f"<p><b>Page {page}</b></p><footer>Tap a title for episodes and downloads.</footer>"
+        ),
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Series / Movie Detail
+# ═══════════════════════════════════════════════════════════════════════
+
 def series_detail_screen(series: Any, source: str) -> TelegramScreen:
     title = html.escape(series.title)
-    source = html.escape(source)
+    source_safe = html.escape(source)
     genres = html.escape(", ".join(series.genres[:6])) if series.genres else ""
     description = html.escape(str(series.description or "").strip())
     if len(description) > 350:
         description = description[:347].rstrip() + "…"
 
-    text = f"📺 <b>{title}</b>\n🔗 <i>Source: {source}</i>\n\n"
+    text = (
+        f"📺  <b>{title}</b>\n"
+        f"{LINE}\n"
+        f"<i>Source: {source_safe}</i>\n"
+    )
     if genres:
-        text += f"🏷 {genres}\n"
+        text += f"\n🏷  {genres}\n"
     if description:
-        text += f"\n{description}\n"
+        text += f"\n<blockquote>{description}</blockquote>\n"
 
     if not series.seasons:
-        text += "\n⚠️ No episodes found on this page."
-        rich_tail = "<blockquote>⚠️ No episodes were found on this page.</blockquote>"
+        text += f"\n<i>⚠ No episodes found on this page.</i>"
+        rich_tail = "<blockquote>⚠ No episodes found on this page.</blockquote>"
     else:
         text += (
-            f"\n📂 <b>{series.season_count} Season(s)</b> · {series.total_episodes} episodes\n"
-            "Select a season:"
+            f"\n<b>{series.season_count} Season(s)</b> {DOT} {series.total_episodes} episodes\n\n"
+            f"<i>Select a season:</i>"
         )
         rich_tail = (
-            f"<h2>Choose a season</h2><p><b>{series.season_count}</b> season(s) · "
-            f"<b>{series.total_episodes}</b> episodes</p><footer>Select a season below.</footer>"
+            f"<h2>Select a Season</h2><p><b>{series.season_count}</b> season(s) {DOT} "
+            f"<b>{series.total_episodes}</b> episodes</p>"
         )
 
-    rich = f"<h1>📺 {title}</h1><p><b>Source:</b> {source}</p>"
+    rich = f"<h1>📺 {title}</h1><p>Source: {source_safe}</p>"
     if genres:
         rich += f"<p>🏷 {genres}</p>"
     if description:
-        rich += f"<details><summary>About this series</summary><p>{description}</p></details>"
+        rich += f"<details><summary>Synopsis</summary><p>{description}</p></details>"
     rich += rich_tail
     return TelegramScreen(text, rich)
 
@@ -404,24 +471,31 @@ def movie_detail_screen(movie: Any) -> TelegramScreen:
     description = html.escape(str(movie.description or "").strip())
     if len(description) > 350:
         description = description[:347].rstrip() + "…"
-    text = f"🎬 <b>{title}</b>\n\n"
+
+    text = f"🎬  <b>{title}</b>\n{LINE}\n"
     rich = f"<h1>🎬 {title}</h1>"
     if genres:
-        text += f"🏷 {genres}\n"
+        text += f"\n🏷  {genres}\n"
         rich += f"<p>🏷 {genres}</p>"
     if description:
-        text += f"\n{description}\n"
-        rich += f"<details><summary>About this movie</summary><p>{description}</p></details>"
-    text += "\n📊 <b>Select quality to download:</b>"
-    rich += "<h2>Select quality</h2><footer>Choose one, all, or multiple qualities below.</footer>"
+        text += f"\n<blockquote>{description}</blockquote>\n"
+        rich += f"<details><summary>Synopsis</summary><p>{description}</p></details>"
+    text += f"\n<i>Select quality to download:</i>"
+    rich += "<h2>Select Quality</h2><footer>Choose one, all, or multiple qualities.</footer>"
     return TelegramScreen(text, rich)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Seasons / Episodes
+# ═══════════════════════════════════════════════════════════════════════
 
 def season_screen(title: str, season: int, episode_count: int) -> TelegramScreen:
     title = html.escape(title)
     fallback = (
-        f"📺 <b>{title}</b>\n"
-        f"📂 Season {season} — {episode_count} episode(s)\n\nSelect an episode:"
+        f"📺  <b>{title}</b>\n"
+        f"{LINE}\n"
+        f"Season {season}  {DOT}  {episode_count} episode(s)\n\n"
+        f"<i>Select an episode:</i>"
     )
     rich = (
         f"<h1>📺 {title}</h1><h2>Season {season}</h2>"
@@ -434,19 +508,24 @@ def season_screen(title: str, season: int, episode_count: int) -> TelegramScreen
 def episode_screen(title: str) -> TelegramScreen:
     title = html.escape(title)
     return TelegramScreen(
-        f"▶️ <b>{title}</b>\n\n📊 <b>Select quality to download:</b>",
-        f"<h1>▶️ {title}</h1><h2>Select quality</h2>"
-        "<footer>Choose one, all, or multiple qualities below.</footer>",
+        f"▶  <b>{title}</b>\n{LINE}\n\n<i>Select quality to download:</i>",
+        f"<h1>▶ {title}</h1><h2>Select Quality</h2>"
+        "<footer>Choose one, all, or multiple qualities.</footer>",
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Multi-Quality Picker
+# ═══════════════════════════════════════════════════════════════════════
+
 def multi_quality_screen(mask: str, labels: dict[str, tuple[str, str]]) -> TelegramScreen:
     selected = [labels[code][0] for code in "471k" if code in mask]
-    summary = ", ".join(selected) if selected else "None"
+    summary = " {0} ".format(DOT).join(selected) if selected else "None"
     fallback = (
-        "✨ <b>Multi-Quality Download</b>\n\n"
-        f"<b>Selected:</b> {summary}\n"
-        "Tap a quality to toggle it, then start the download:"
+        f"✦  <b>MULTI-QUALITY DOWNLOAD</b>\n"
+        f"{LINE}\n\n"
+        f"<b>Selected:</b> {summary}\n\n"
+        f"<i>Toggle qualities, then start the download:</i>"
     )
     items = []
     for code in "471k":
@@ -457,9 +536,18 @@ def multi_quality_screen(mask: str, labels: dict[str, tuple[str, str]]) -> Teleg
             f'<li><input type="checkbox"{checked}>{html.escape(labels[code][1])}</li>'
         )
     rich = (
-        "<h1>✨ Multi-Quality Download</h1>"
+        "<h1>✦ Multi-Quality Download</h1>"
         f"<p><b>Selected:</b> {html.escape(summary)}</p>"
         f"<ul>{''.join(items)}</ul>"
-        "<footer>Toggle qualities below, then tap Download Selected.</footer>"
+        "<footer>Toggle qualities, then tap Download Selected.</footer>"
     )
     return TelegramScreen(fallback, rich)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Progress Bars
+# ═══════════════════════════════════════════════════════════════════════
+
+def progress_bar(pct: float, length: int = 20) -> str:
+    filled = round(length * pct / 100)
+    return BAR_FILL * filled + BAR_EMPTY * (length - filled)
