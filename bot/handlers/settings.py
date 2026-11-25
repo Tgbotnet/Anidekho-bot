@@ -200,10 +200,10 @@ async def _render_settings_panel(db) -> tuple[str, InlineKeyboardMarkup]:
         return "Video 🎬" if mode == "video" else "Document 📄"
 
     def _template_badge(tmpl: str, rand: bool) -> str:
-        # Issue #33: every legacy template was retired in favour of one
-        # streaming-card style, so old stored values report the same badge.
+        # Every legacy template name resolves to the cinematic hero card, so
+        # old stored values report the same badge.
         del rand
-        return "Streaming 🎬"
+        return "Cinema Hero 🎬"
 
     def _dlt_badge(sec: int) -> str:
         if sec <= 0:
@@ -371,7 +371,7 @@ async def settings_callback(client: Client, query: CallbackQuery):
             Config.RANDOM_THUMB_TEMPLATE = False
         except Exception:
             pass
-        alert_msg = "Thumbnail Style: Streaming Card (older styles retired)"
+        alert_msg = "Thumbnail Style: Cinema Hero card (older styles retired)"
 
     elif data == "set_toggle:random_thumb":
         # Issue #33: only one template remains, so random selection is moot.
@@ -381,7 +381,7 @@ async def settings_callback(client: Client, query: CallbackQuery):
             Config.RANDOM_THUMB_TEMPLATE = False
         except Exception:
             pass
-        alert_msg = "Random Thumbnail Mode: DISABLED (single Streaming Card style)"
+        alert_msg = "Random Thumbnail Mode: DISABLED (single Cinema Hero style)"
 
     elif data == "set_toggle:auto_thumb":
         cur = await db.get_auto_thumb()

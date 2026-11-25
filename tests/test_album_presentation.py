@@ -109,7 +109,7 @@ def test_portrait_card_keeps_top_and_bottom_poster_content(tmp_path: Path):
         quality="1080p",
         poster_path=str(poster_path),
         output_path=str(output_path),
-        template_name="streaming",
+        template_name="aurora",
     ) == str(output_path)
 
     scale = min(

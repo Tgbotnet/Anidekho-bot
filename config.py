@@ -158,10 +158,11 @@ class Config:
     # Auto Thumbnail: Automatically generate branded 1280x720 HD thumbnails with title & badges
     AUTO_THUMB = os.environ.get("AUTO_THUMB", "on").lower() in ("on", "true", "1", "yes")
 
-    # Thumbnail template (issue #33): every legacy name aliases to the single
-    # streaming-card style; "random" is accepted for backwards compatibility.
-    # Options: "streaming", "random", or any legacy name ("modern", "cinematic",
-    # "movie_gold", "neon_cyber", "minimal") which now renders "streaming".
+    # Thumbnail template: the default "streaming" name resolves to the
+    # cinematic full-bleed hero card; "aurora" keeps the older editorial
+    # inset-poster card. "random" picks between the registered templates.
+    # Legacy names ("modern", "cinematic", "movie_gold", "neon_cyber",
+    # "minimal") fall back to the default hero card.
     THUMB_TEMPLATE = os.environ.get("THUMB_TEMPLATE", "streaming").lower()
 
     # Random Thumbnail Mode: When True, chooses a different random template on every upload

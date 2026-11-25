@@ -1,9 +1,11 @@
 """AnimeDekho thumbnail studio.
 
-The registered ``streaming`` template is an editorial 1280×720 card: an ambient
-art backdrop, a floating rounded poster, crisp typography and restrained mint
-accents. All historical template names resolve to this design so existing
-installations keep working.
+The registered ``streaming`` template is a cinematic 1280×720 hero card in the
+Netflix key-art tradition: the poster fills the whole canvas, a dark left rail
+carries the title typography, and crimson accents mark the metadata. The older
+editorial ``aurora`` card remains available under its own name. Historical
+template names resolve to the default design so existing installations keep
+working.
 
 ``enhance_custom_thumbnail`` prepares user-supplied artwork for Telegram video
 previews without replacing their image with generated branding.
@@ -532,11 +534,11 @@ class BaseThumbnailTemplate:
         raise NotImplementedError
 
 
-@register_template("streaming")
+@register_template("aurora")
 class StreamingCardTemplate(BaseThumbnailTemplate):
     """Aurora editorial card with an inset poster and a clean copy rail."""
 
-    name = "streaming"
+    name = "aurora"
     display_name = "Aurora Editorial"
     description = "Floating anime artwork, crisp typography and restrained mint accents."
 
@@ -826,6 +828,281 @@ class StreamingCardTemplate(BaseThumbnailTemplate):
             return _save_optimized_jpeg(canvas, output_path)
         except Exception as exc:
             log.error("StreamingCardTemplate generation error: %s", exc, exc_info=True)
+            return None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Cinematic hero card — full-bleed key art, Netflix tradition
+# ═══════════════════════════════════════════════════════════════════════════
+
+@register_template("streaming")
+class NetflixHeroTemplate(BaseThumbnailTemplate):
+    """Full-bleed cinematic key art with a dark left rail and crimson accents.
+
+    The poster covers the entire 1280×720 canvas. A multi-stop horizontal
+    gradient guarantees legible title typography without boxing the artwork
+    into a floating card, and a crimson accent marks the eyebrow, the meta
+    separator and the quality chip.
+    """
+
+    name = "streaming"
+    display_name = "Cinema Hero"
+    description = "Full-bleed artwork, dark cinematic rail, bold white display type."
+
+    ACCENT = (229, 9, 20, 255)          # crimson
+    ACCENT_DEEP = (166, 5, 14, 255)     # deep crimson
+    INK = (8, 8, 10, 255)               # near-black
+    TEXT = (255, 255, 255, 255)
+    MUTED = (196, 199, 205, 255)
+    BODY = (222, 226, 232, 255)
+    SUBTLE = (176, 180, 187, 255)
+
+    RAIL_X = 72
+    RAIL_RIGHT_PADDING = 48
+    RAIL_W = 648
+    TITLE_BASE_SIZE = 64
+    TITLE_MIN_SIZE = 38
+    SYNOPSIS_MAX_LINES = 3
+    TITLE_TOP = 190
+    EYEBROW_Y = 149
+
+    # ── Backdrop ─────────────────────────────────────────────────────────
+
+    def _background(self, art: Image.Image | None, seed: int, soft_focus: bool = False) -> Image.Image:
+        size = (CANVAS_WIDTH, CANVAS_HEIGHT)
+        if art is None:
+            canvas = _multi_gradient(
+                size,
+                [
+                    (0.0, (12, 8, 10, 255)),
+                    (0.5, (20, 10, 13, 255)),
+                    (1.0, (9, 8, 10, 255)),
+                ],
+            ).convert("RGBA")
+        else:
+            graded = _cinematic_color_grade(art)
+            canvas = _cover(graded, size, focus_y=0.30).convert("RGBA")
+            if soft_focus:
+                # The bundled fallback art carries baked-in lettering; blur it
+                # into pure ambience so it never competes with the title rail.
+                canvas = canvas.filter(ImageFilter.GaussianBlur(radius=26))
+                canvas = ImageEnhance.Brightness(canvas).enhance(0.62)
+
+        # Left rail: near-opaque at the copy edge, fully clear over the artwork.
+        canvas.alpha_composite(_multi_gradient(
+            size,
+            [
+                (0.00, (5, 5, 7, 254)),
+                (0.28, (5, 5, 7, 248)),
+                (0.44, (5, 5, 7, 224)),
+                (0.58, (5, 5, 7, 150)),
+                (0.76, (5, 5, 7, 26)),
+                (1.00, (5, 5, 7, 70)),
+            ],
+        ))
+        # Vertical falloff keeps the lower CTA legible over bright artwork.
+        canvas.alpha_composite(_multi_gradient(
+            size,
+            [(0.0, (4, 4, 6, 44)), (0.52, (4, 4, 6, 0)), (1.0, (4, 4, 6, 176))],
+            horizontal=False,
+        ))
+        canvas.alpha_composite(_radial_glow(size, (150, 690), 400, (229, 9, 20), 22))
+        canvas.alpha_composite(_build_edge_vignette(size, max_alpha=64))
+        return _apply_film_grain(canvas, seed).convert("RGBA")
+
+    # ── Brand lockup ─────────────────────────────────────────────────────
+
+    def _brand(self, canvas: Image.Image, brand: str, logo_path: str) -> None:
+        draw = ImageDraw.Draw(canvas)
+        x, y, side = self.RAIL_X, 44, 44
+
+        logo = _load_logo_image(logo_path)
+        if logo is not None:
+            canvas.alpha_composite(_round_corners(_cover(logo, (side, side)), 10), (x, y))
+        else:
+            canvas.alpha_composite(_rounded_gradient_layer(
+                canvas.size,
+                (x, y, x + side, y + side),
+                10,
+                [(0.0, self.ACCENT), (1.0, self.ACCENT_DEEP)],
+            ))
+            mono = (brand[:2] or "AD").upper()
+            font = _get_font(18, weight="extrabold")
+            draw.text(
+                (x + 10, _center_text_y(draw, mono, font, y, side)),
+                mono,
+                font=font,
+                fill=self.TEXT,
+            )
+
+        label = brand.upper()
+        if len(label) > 26:
+            label = label[:24] + "…"
+        label_x = x + side + 14
+        draw.text((label_x, y + 3), label, font=_get_font(19, weight="bold"), fill=self.TEXT)
+        _tracked_text(
+            draw,
+            (label_x, y + 30),
+            "ANIME NETWORK",
+            _get_font(9, weight="semibold"),
+            self.SUBTLE,
+            tracking=2,
+        )
+
+    # ── Composition ──────────────────────────────────────────────────────
+
+    def generate(
+        self,
+        title: str,
+        episode_info: str = "",
+        quality: str = "720p",
+        audio: str = "Hindi Dub",
+        poster_path: str = "",
+        output_path: str = "",
+        bot_username: str = "AnimeDekhoBot",
+        is_movie: bool = False,
+        brand_username: str = "",
+        logo_path: str = "",
+        synopsis: str = "",
+    ) -> str | None:
+        try:
+            width, height = CANVAS_WIDTH, CANVAS_HEIGHT
+            clean_title = _clean_text(title)
+            seed = sum((index + 1) * ord(char) for index, char in enumerate(clean_title.casefold()))
+            art = _resolve_poster_image(poster_path)
+            has_real_art = bool(poster_path) and os.path.exists(str(poster_path))
+            canvas = self._background(art, seed, soft_focus=not has_real_art)
+
+            brand = (brand_username or bot_username or "AnimeDekhoBot").lstrip("@").strip()
+            handle = f"@{brand}" if brand else "@AnimeDekhoBot"
+            self._brand(canvas, brand, logo_path)
+
+            draw = ImageDraw.Draw(canvas)
+            x = self.RAIL_X
+
+            # Eyebrow — a crimson tick plus tracked caps.
+            draw.rounded_rectangle(
+                (x, self.EYEBROW_Y, x + 5, self.EYEBROW_Y + 19),
+                radius=2,
+                fill=self.ACCENT,
+            )
+            eyebrow = "MOVIE PREMIERE" if is_movie else "ANIME SERIES"
+            _tracked_text(
+                draw,
+                (x + 17, self.EYEBROW_Y - 1),
+                eyebrow,
+                _get_font(13, weight="semibold"),
+                self.ACCENT,
+                2,
+            )
+
+            # Display title — pure white, ExtraBold, auto-fit to three lines.
+            title_lines, title_font, line_height = _wrap_and_fit_title(
+                draw,
+                clean_title.upper(),
+                self.RAIL_W,
+                self.TITLE_BASE_SIZE,
+                self.TITLE_MIN_SIZE,
+                3,
+            )
+            text_y = self.TITLE_TOP
+            for line in title_lines:
+                draw.text((x, text_y), line, font=title_font, fill=self.TEXT)
+                text_y += line_height
+
+            # A short crimson rule anchors the title block.
+            draw.rounded_rectangle((x, text_y + 15, x + 58, text_y + 19), radius=2, fill=self.ACCENT)
+
+            # Metadata — season/episodes split around a crimson dot.
+            episode_line = _clean_text(episode_info).upper() or (
+                "FEATURE FILM" if is_movie else "COMPLETE SERIES"
+            )
+            text_y += 46
+            meta_font = _get_font(21, weight="semibold")
+            parts = re.split(r"\s*[·•]\s*", episode_line, maxsplit=1)
+            if len(parts) == 2:
+                first, second = parts
+                draw.text((x, text_y), first, font=meta_font, fill=self.TEXT)
+                meta_x = x + _text_width(draw, first, meta_font) + 16
+                draw.ellipse((meta_x - 8, text_y + 11, meta_x - 3, text_y + 16), fill=self.ACCENT)
+                draw.text((meta_x + 8, text_y), second, font=meta_font, fill=self.ACCENT)
+            else:
+                draw.text((x, text_y), episode_line, font=meta_font, fill=self.TEXT)
+
+            # Audio track, tracked and muted.
+            text_y += 36
+            _tracked_text(
+                draw,
+                (x, text_y),
+                _format_audio_tag(audio),
+                _get_font(14, weight="medium"),
+                self.MUTED,
+                1,
+            )
+
+            # Optional three-line synopsis, never crowding the call to action.
+            clean_synopsis = _clean_text(
+                html.unescape(re.sub(r"<[^>]+>", " ", str(synopsis or "")))
+            )
+            text_y += 34
+            cta_y = height - 96
+            if clean_synopsis and text_y + 60 < cta_y:
+                synopsis_font = _get_font(17, weight="regular")
+                for line in _wrap_lines(
+                    draw,
+                    clean_synopsis,
+                    synopsis_font,
+                    self.RAIL_W - 24,
+                    self.SYNOPSIS_MAX_LINES,
+                ):
+                    draw.text((x, text_y), line, font=synopsis_font, fill=self.BODY)
+                    text_y += 26
+
+            # Netflix-style white pill with a black play glyph.
+            cta = "WATCH NOW"
+            cta_font = _get_font(16, weight="extrabold")
+            cta_width = _text_width(draw, cta, cta_font) + 78
+            draw.rounded_rectangle(
+                (x, cta_y, x + cta_width, cta_y + 48),
+                radius=6,
+                fill=(255, 255, 255, 255),
+            )
+            draw.polygon(
+                [(x + 21, cta_y + 15), (x + 21, cta_y + 33), (x + 35, cta_y + 24)],
+                fill=self.INK,
+            )
+            draw.text(
+                (x + 47, _center_text_y(draw, cta, cta_font, cta_y, 48)),
+                cta,
+                font=cta_font,
+                fill=self.INK,
+            )
+
+            # Crimson quality chip, top-right over the key art.
+            tag = _quality_tag(quality)
+            tag_font = _get_font(15, weight="bold")
+            tag_width = _text_width(draw, tag, tag_font) + 30
+            tag_x, tag_y = width - 40 - tag_width, 40
+            draw.rounded_rectangle(
+                (tag_x, tag_y, tag_x + tag_width, tag_y + 34),
+                radius=6,
+                fill=self.ACCENT,
+            )
+            draw.text((tag_x + 15, tag_y + 7), tag, font=tag_font, fill=self.TEXT)
+
+            # Quiet handle watermark.
+            wm = handle.upper()
+            wm_font = _get_font(14, weight="bold")
+            while len(wm) > 8 and _text_width(draw, wm, wm_font) > 285:
+                wm = wm[:-2].rstrip() + "…"
+            wm_width = _text_width(draw, wm, wm_font)
+            wm_x, wm_y = width - 42 - wm_width, height - 42
+            draw.text((wm_x + 1, wm_y + 1), wm, font=wm_font, fill=(0, 0, 0, 190))
+            draw.text((wm_x, wm_y), wm, font=wm_font, fill=(255, 255, 255, 212))
+
+            return _save_optimized_jpeg(canvas, output_path)
+        except Exception as exc:
+            log.error("NetflixHeroTemplate generation error: %s", exc, exc_info=True)
             return None
 
 
