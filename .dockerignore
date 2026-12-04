@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+.venv
+.pytest_cache
+__pycache__
+*.pyc
+*.pyo
+.env
+.env.*
+!.env.example
+*.session*
+data/
+downloads/
+tests/
+vidstream-api/src-code/node_modules

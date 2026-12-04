@@ -1853,14 +1853,20 @@ async def cmd_startpic(client: Client, message: Message):
         return
 
     if args and args[0].strip().lower() in ("reset", "clear", "default"):
+        from bot.handlers.commands import clear_start_pic_cache
+        clear_start_pic_cache()
         if db:
             await db.set_start_pic(None)
+            await db.set_config("cached_start_pic", None)
         await message.reply_text("✅ <b>Start banner reset to default!</b>", parse_mode=enums.ParseMode.HTML)
         return
 
     target_pic = photo_file_id or args[0].strip()
+    from bot.handlers.commands import clear_start_pic_cache
+    clear_start_pic_cache()
     if db:
         await db.set_start_pic(target_pic)
+        await db.set_config("cached_start_pic", None)
     await message.reply_text("✅ <b>Custom start banner saved!</b> It will be displayed when Modern Start Style is active.", parse_mode=enums.ParseMode.HTML)
 
 

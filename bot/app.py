@@ -349,11 +349,20 @@ def create_app() -> Client:
 
     from utils.proxy import mtproto_proxy
 
+    # Store session inside data/ when no legacy root session exists so Docker
+    # deployments without a source bind-mount persist sessions in bot-data.
+    session_workdir = (
+        "."
+        if os.path.exists("animedekho_bot.session")
+        else ("data" if os.path.isdir("data") else ".")
+    )
+
     app = Client(
         "animedekho_bot",
         api_id=settings.bot.api_id,
         api_hash=settings.bot.api_hash,
         bot_token=settings.bot.token,
+        workdir=session_workdir,
         max_concurrent_transmissions=1,
         proxy=mtproto_proxy(),
     )

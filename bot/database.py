@@ -3,11 +3,15 @@
 from __future__ import annotations
 import logging
 import re
+import time
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorClient
 
 log = logging.getLogger(__name__)
+
+_CONFIG_CACHE_TTL = 60.0
+_CONFIG_CACHE_MISS = object()
 
 
 def _sanitize_upsert(set_doc: dict, set_on_insert: dict) -> tuple[dict, dict]:
@@ -43,6 +47,7 @@ class Database:
         self.custom_thumbnails = self.db["custom_thumbnails"]
         self.monitored_series = self.db["monitored_series"]
         self.slug_cache = self.db["slug_cache"]
+        self._config_cache: dict[str, tuple[float, object]] = {}
 
     async def init_indexes(self):
         """Create necessary indexes."""
@@ -109,17 +114,30 @@ class Database:
     # ── Config (channel invite link, etc.) ────────────────────────
 
     async def get_config(self, key: str, default=None):
-        """Get a config value."""
+        """Get a config value (with a short-lived in-memory cache)."""
+        cache = getattr(self, "_config_cache", None)
+        if cache is not None:
+            entry = cache.get(key)
+            if entry is not None:
+                ts, cached_val = entry
+                if (time.monotonic() - ts) < _CONFIG_CACHE_TTL:
+                    return default if cached_val is _CONFIG_CACHE_MISS else cached_val
         doc = await self.config.find_one({"_id": key})
-        return doc["value"] if doc else default
+        val = doc["value"] if doc else _CONFIG_CACHE_MISS
+        if cache is not None:
+            cache[key] = (time.monotonic(), val)
+        return default if val is _CONFIG_CACHE_MISS else val
 
     async def set_config(self, key: str, value):
-        """Set a config value."""
+        """Set a config value and refresh the in-memory cache."""
         await self.config.update_one(
             {"_id": key},
             {"$set": {"value": value}},
             upsert=True,
         )
+        cache = getattr(self, "_config_cache", None)
+        if cache is not None:
+            cache[key] = (time.monotonic(), value)
 
     # ── File cache (duplicate prevention) ────────────────────────
 
@@ -760,6 +778,9 @@ class Database:
         """Delete stored userbot session."""
         try:
             await self.config.delete_one({"_id": "userbot_session"})
+            cache = getattr(self, "_config_cache", None)
+            if cache is not None:
+                cache.pop("userbot_session", None)
             return True
         except Exception as e:
             log.warning("Failed to delete userbot session: %s", e)

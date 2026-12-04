@@ -13,12 +13,20 @@ from dataclasses import dataclass
 import html
 import logging
 from typing import Any
+import weakref
 
-from bot.telegram import enums
+from bot.telegram import Client, enums
 from bot.telegram.types import CallbackQuery
 from bot.emojis import LINE, LINE_SHORT, BAR_FILL, BAR_EMPTY, BULLET, DOT
 
 log = logging.getLogger(__name__)
+
+_RICH_UNSUPPORTED_CLIENTS: weakref.WeakSet[Any] = weakref.WeakSet()
+_GLOBAL_RICH_UNSUPPORTED_MARKERS = (
+    "RICH_MESSAGE_UNSUPPORTED",
+    "RICH_MESSAGE_NOT_SUPPORTED",
+    "PREMIUM_ACCOUNT_REQUIRED",
+)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -50,6 +58,50 @@ def _is_rich_compatibility_error(error: Exception) -> bool:
     ))
 
 
+def _is_global_rich_unsupported(error: Exception) -> bool:
+    message = str(error).upper()
+    return any(marker in message for marker in _GLOBAL_RICH_UNSUPPORTED_MARKERS)
+
+
+def _client_supports_rich(client: Any) -> bool:
+    if isinstance(client, Client) and client in _RICH_UNSUPPORTED_CLIENTS:
+        return False
+    return True
+
+
+def _mark_rich_unsupported(client: Any, error: Exception) -> None:
+    if isinstance(client, Client) and _is_global_rich_unsupported(error):
+        _RICH_UNSUPPORTED_CLIENTS.add(client)
+
+
+def _rewind_photo(photo: Any) -> None:
+    seek = getattr(photo, "seek", None)
+    if callable(seek):
+        try:
+            seek(0)
+        except Exception:
+            pass
+
+
+def extract_photo_file_id(sent_message: Any) -> str | None:
+    """Return the Telegram photo ``file_id`` from a sent message (legacy or rich)."""
+    if sent_message is None:
+        return None
+    photo = getattr(sent_message, "photo", None)
+    fid = getattr(photo, "file_id", None) if photo is not None else None
+    if isinstance(fid, str) and fid:
+        return fid
+    rich = getattr(sent_message, "rich_message", None)
+    blocks = getattr(rich, "blocks", None) if rich is not None else None
+    if isinstance(blocks, (list, tuple)):
+        for block in blocks:
+            b_photo = getattr(block, "photo", None)
+            b_fid = getattr(b_photo, "file_id", None) if b_photo is not None else None
+            if isinstance(b_fid, str) and b_fid:
+                return b_fid
+    return None
+
+
 def _rich_photo(photo: Any) -> list[Any] | None:
     if photo is None:
         return None
@@ -76,7 +128,8 @@ async def reply_screen(
     photo: Any = None,
 ) -> Any:
     screen = as_screen(screen)
-    if screen.rich_text:
+    client = getattr(message, "_client", None)
+    if screen.rich_text and _client_supports_rich(client):
         try:
             rich_text = _with_cover(screen) if photo is not None else screen.rich_text
             return await message.reply_rich(
@@ -89,6 +142,8 @@ async def reply_screen(
         except Exception as error:
             if not _is_rich_compatibility_error(error):
                 raise
+            _mark_rich_unsupported(client, error)
+            _rewind_photo(photo)
             log.debug("Rich reply unavailable; using HTML fallback: %s", error)
 
     if photo is not None:
@@ -114,7 +169,7 @@ async def send_screen(
     photo: Any = None,
 ) -> Any:
     screen = as_screen(screen)
-    if screen.rich_text:
+    if screen.rich_text and _client_supports_rich(client):
         try:
             rich_text = _with_cover(screen) if photo is not None else screen.rich_text
             return await client.send_rich_message(
@@ -128,6 +183,8 @@ async def send_screen(
         except Exception as error:
             if not _is_rich_compatibility_error(error):
                 raise
+            _mark_rich_unsupported(client, error)
+            _rewind_photo(photo)
             log.debug("Rich send unavailable; using HTML fallback: %s", error)
 
     if photo is not None:
@@ -159,8 +216,9 @@ async def edit_screen(
     else:
         editor = target.edit_text
 
+    client = getattr(target, "_client", None)
     rich_kwargs = {}
-    if screen.rich_text:
+    if screen.rich_text and _client_supports_rich(client):
         rich_kwargs = {
             "rich_text": screen.rich_text,
             "rich_text_parse_mode": enums.ParseMode.HTML,
@@ -173,8 +231,9 @@ async def edit_screen(
             **rich_kwargs,
         )
     except Exception as error:
-        if not screen.rich_text or not _is_rich_compatibility_error(error):
+        if not rich_kwargs or not _is_rich_compatibility_error(error):
             raise
+        _mark_rich_unsupported(client, error)
         log.debug("Rich edit unavailable; using HTML fallback: %s", error)
 
     return await editor(

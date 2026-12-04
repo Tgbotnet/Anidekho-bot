@@ -107,7 +107,14 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-The Compose stack includes the bot and VidStream API sidecar. FFmpeg and N_m3u8DL-RE are installed in the bot image. Host networking keeps Telegram, the sidecar and local MongoDB reachable.
+The Compose stack includes the bot and VidStream API sidecar. Prebuilt images are published to GitHub Container Registry (`ghcr.io/tgbotnet/anidekho-bot:latest` and `ghcr.io/tgbotnet/anidekho-bot-vidstream-api:latest`) with `restart: always` so containers start automatically on server reboot. FFmpeg and N_m3u8DL-RE are installed in the bot image. Host networking keeps Telegram, the sidecar and local MongoDB reachable.
+
+To use the prebuilt GHCR images instead of building locally:
+
+```bash
+docker compose pull
+docker compose up -d
+```
 
 For a local Docker MongoDB instance:
 

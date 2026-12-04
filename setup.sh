@@ -28,7 +28,8 @@ $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sou
 sudo apt-get update
 sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-# Add current user to docker group
+# Enable Docker on boot and add current user to docker group
+sudo systemctl enable docker containerd 2>/dev/null || true
 sudo usermod -aG docker $USER 2>/dev/null || true
 
 echo "✅ Docker installed!"

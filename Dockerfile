@@ -11,6 +11,7 @@ RUN apt-get update && \
     python3-pip \
     libicu-dev \
     xvfb \
+    xauth \
     && rm -rf /var/lib/apt/lists/*
 
 # Install N_m3u8DL-RE binary (primary download engine)

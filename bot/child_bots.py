@@ -247,7 +247,11 @@ class ChildBotManager:
                 if await db.is_banned(user_id):
                     await m.reply_text("⛔ You are banned from using this bot.")
                     return
-                await db.track_bot_user(user_id, user.username or "", user.first_name or "")
+                from bot.handlers.commands import _run_bg
+                _run_bg(
+                    db.track_bot_user(user_id, user.username or "", user.first_name or ""),
+                    "child_track_bot_user",
+                )
 
             args = m.text.split(maxsplit=1)
             if len(args) > 1:

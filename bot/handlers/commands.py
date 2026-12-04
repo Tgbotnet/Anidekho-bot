@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import os
+from pathlib import Path
 import re
 
 from bot.telegram import Client, enums
@@ -14,6 +16,7 @@ from bot.ui import (
     TelegramScreen,
     about_screen,
     edit_screen,
+    extract_photo_file_id,
     help_screen,
     reply_screen,
     send_screen,
@@ -31,6 +34,63 @@ from bot.reactions import (
 import bot.logger
 
 log = logging.getLogger(__name__)
+
+_START_PIC_FILE_ID_CACHE: dict[str, str] = {}
+_ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
+_FALLBACK_START_URL = "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=1000&auto=format&fit=crop"
+
+
+def clear_start_pic_cache() -> None:
+    """Drop cached welcome banner Telegram file_ids (e.g. when /startpic changes)."""
+    _START_PIC_FILE_ID_CACHE.clear()
+
+
+def _run_bg(coro, label: str) -> None:
+    """Run non-critical side effects without delaying the command reply."""
+    try:
+        task = asyncio.create_task(coro)
+    except RuntimeError:
+        try:
+            coro.close()
+        except Exception:
+            pass
+        return
+
+    def _done(t: asyncio.Task) -> None:
+        try:
+            exc = t.exception()
+            if exc is not None:
+                log.debug("Background %s failed: %s", label, exc)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
+    task.add_done_callback(_done)
+
+
+def _pic_cache_key(pic: str) -> str:
+    """Return a stable cache key for local files or URLs, or '' for direct file_ids."""
+    if not pic:
+        return ""
+    try:
+        if os.path.isfile(pic):
+            st = os.stat(pic)
+            return f"file:{pic}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        pass
+    if pic.startswith(("http://", "https://")):
+        return f"url:{pic}"
+    return ""
+
+
+def _default_start_pic() -> str:
+    """Prefer the smaller JPEG welcome asset over the 1.9 MB PNG for faster first upload."""
+    for name in ("welcome.jpg", "welcome.png"):
+        candidate = _ASSETS_DIR / name
+        if candidate.is_file():
+            return str(candidate)
+    return _FALLBACK_START_URL
 
 
 def _start_caption(user_mention: str) -> str:
@@ -92,15 +152,18 @@ async def cmd_start(client: Client, message: Message):
     user_id = user.id if user else 0
 
     from bot.database import db
-    if db and user_id:
-        if await db.is_banned(user_id):
-            await message.reply_text("⛔ You are banned from using this bot.")
-            return
-        await db.track_bot_user(user_id, user.username or "", user.first_name or "")
 
     # Check for deep link parameters (file requests from library or channel join)
-    args = message.text.split(maxsplit=1)
+    args = (message.text or "").split(maxsplit=1)
     if len(args) > 1:
+        if db and user_id:
+            if await db.is_banned(user_id):
+                await message.reply_text("⛔ You are banned from using this bot.")
+                return
+            _run_bg(
+                db.track_bot_user(user_id, user.username or "", user.first_name or ""),
+                "track_bot_user",
+            )
         raw_arg = args[1].strip()
         from utils.helpers import decode_file_param
         param = decode_file_param(raw_arg)
@@ -129,77 +192,120 @@ async def cmd_start(client: Client, message: Message):
             await _handle_gated_download(client, message, param)
             return
 
-    if bot.logger.bot_logger and user:
-        await bot.logger.bot_logger.log_bot_start(user.id, user.username or user.first_name)
-
-    # Get channel invite link for the welcome message
+    # Fetch ban state and welcome UI config concurrently to minimize DB latency.
+    is_banned_user = False
+    main_link = None
     invite_link = None
+    custom_start_msg = None
+    start_pic = None
+    cached_pic_doc = None
+
     if db:
-        invite_link = await db.get_config("channel_invite_link")
+        async def _safe(coro, default=None):
+            try:
+                return await coro
+            except Exception as e:
+                log.debug("start lookup failed: %s", e)
+                return default
 
-    start_style = await db.get_start_style() if db else "modern"
+        results = await asyncio.gather(
+            _safe(db.is_banned(user_id), False) if user_id else asyncio.sleep(0, result=False),
+            _safe(db.get_config("main_channel_link")),
+            _safe(db.get_config("channel_invite_link")),
+            _safe(db.get_start_msg()),
+            _safe(db.get_start_pic()),
+            _safe(db.get_config("cached_start_pic")),
+        )
+        is_banned_user, main_link, invite_link, custom_start_msg, start_pic, cached_pic_doc = results
 
-    if start_style == "modern":
-        first_name = user.first_name if user else "Friend"
-        user_mention = f"<a href='tg://user?id={user_id}'>{re.sub(r'[<>&]', '', first_name)}</a>" if user_id else (first_name or "Friend")
+    if is_banned_user:
+        await message.reply_text("⛔ You are banned from using this bot.")
+        return
 
-        main_chan = await _home_channel(db)
-        modern_markup = _start_markup(main_chan)
-        screen = await _welcome_screen(db, user_mention)
+    if db and user_id:
+        _run_bg(
+            db.track_bot_user(user_id, user.username or "", user.first_name or ""),
+            "track_bot_user",
+        )
+    if bot.logger.bot_logger and user:
+        _run_bg(
+            bot.logger.bot_logger.log_bot_start(user.id, user.username or user.first_name),
+            "log_bot_start",
+        )
 
-        start_pic = await db.get_start_pic() if db else None
-        # Default stylish welcome banner fallback if user has not set a custom start picture
-        from pathlib import Path
-        import os
-        welcome_asset = str(Path(__file__).resolve().parent.parent.parent / "assets" / "welcome.png")
-        default_pic = welcome_asset if os.path.isfile(welcome_asset) else "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=1000&auto=format&fit=crop"
-        from utils.helpers import resolve_photo_source
+    first_name = user.first_name if user else "Friend"
+    user_mention = (
+        f"<a href='tg://user?id={user_id}'>{re.sub(r'[<>&]', '', first_name)}</a>"
+        if user_id
+        else (first_name or "Friend")
+    )
 
-        sent = False
-        for pic in dict.fromkeys(p for p in (start_pic, default_pic) if p):
-            src = resolve_photo_source(pic)
+    main_chan = main_link or invite_link or "https://t.me/animedekho"
+    modern_markup = _start_markup(main_chan)
+    if custom_start_msg and str(custom_start_msg).strip():
+        screen = TelegramScreen(str(custom_start_msg).replace("{mention}", user_mention))
+    else:
+        screen = welcome_screen(user_mention)
+
+    default_pic = _default_start_pic()
+    from utils.helpers import resolve_photo_source
+
+    sent = False
+    for pic in dict.fromkeys(p for p in (start_pic, default_pic) if p):
+        cache_key = _pic_cache_key(pic)
+        cached_file_id = _START_PIC_FILE_ID_CACHE.get(cache_key) if cache_key else None
+        if not cached_file_id and cache_key and isinstance(cached_pic_doc, dict):
+            if cached_pic_doc.get("source") == cache_key and isinstance(cached_pic_doc.get("file_id"), str):
+                cached_file_id = cached_pic_doc["file_id"]
+                _START_PIC_FILE_ID_CACHE[cache_key] = cached_file_id
+
+        if cached_file_id:
             try:
                 await reply_screen(
                     message,
                     screen,
-                    photo=src,
+                    photo=cached_file_id,
                     reply_markup=modern_markup,
                 )
                 sent = True
                 break
-            except Exception as pe:
-                # Issue #35: a START_PIC Telegram refuses (bad file_id, dead
-                # URL, missing file) must degrade — never swallow /start.
-                log.warning("Start banner %s failed (%s) — trying the next one", str(pic)[:80], pe)
-            finally:
-                if hasattr(src, "close"):
-                    try:
-                        src.close()
-                    except Exception:
-                        pass
+            except Exception as ce:
+                log.debug("Cached start banner file_id failed (%s); re-uploading", ce)
+                _START_PIC_FILE_ID_CACHE.pop(cache_key, None)
 
-        if not sent:
-            await reply_screen(message, screen, reply_markup=modern_markup)
-        return
+        src = resolve_photo_source(pic)
+        try:
+            sent_msg = await reply_screen(
+                message,
+                screen,
+                photo=src,
+                reply_markup=modern_markup,
+            )
+            sent = True
+            if cache_key:
+                fid = extract_photo_file_id(sent_msg)
+                if fid:
+                    _START_PIC_FILE_ID_CACHE[cache_key] = fid
+                    if db:
+                        _run_bg(
+                            db.set_config("cached_start_pic", {"source": cache_key, "file_id": fid}),
+                            "cache_start_pic",
+                        )
+            break
+        except Exception as pe:
+            # Issue #35: a START_PIC Telegram refuses (bad file_id, dead
+            # URL, missing file) must degrade — never swallow /start.
+            log.warning("Start banner %s failed (%s) — trying the next one", str(pic)[:80], pe)
+        finally:
+            if hasattr(src, "close"):
+                try:
+                    src.close()
+                except Exception:
+                    pass
 
-    from bot.emojis import LINE, BULLET
-
-    welcome_text = (
-        f"<b>A N I M E D E K H O</b>\n{LINE}\n\n"
-        "Stream Hindi-dubbed anime on demand.\n\n"
-        f"{BULLET} <b>Recent</b> — what just dropped\n"
-        f"{BULLET} <b>Sources</b> — browse by provider\n"
-        f"{BULLET} <b>Genres</b> — pick a mood\n\n"
-        "<i>Type any anime name to search.</i>"
-    )
-
-    markup = main_menu(invite_link=invite_link)
-
-    await message.reply_text(
-        welcome_text,
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=markup,
-    )
+    if not sent:
+        await reply_screen(message, screen, reply_markup=modern_markup)
+    return
 
 
 async def start_callback(client: Client, query):
