@@ -475,7 +475,9 @@ async def _resolve_fireplayer(url: str) -> dict | None:
             "X-Requested-With": "XMLHttpRequest",
             "Origin": base_url,
         }
-        post_data = {"hash": video_id, "r": "https://animedekho.tv/"}
+        import os
+        site_ref = os.environ.get("ANIME_SITE_URL", "https://animedekho.tv").rstrip("/") + "/"
+        post_data = {"hash": video_id, "r": site_ref}
         
         import json
         res_text = await http_client.post_no_cache(api_url, data=post_data, headers=headers)
@@ -510,7 +512,9 @@ async def _resolve_vidsrc_xerver(url: str) -> dict | None:
     encrypted_url = qs.get("url", [""])[0]
 
     if not encrypted_url:
-        html = await http_client.get(url, headers={"Referer": "https://animedekho.tv/"})
+        import os
+        site_ref = os.environ.get("ANIME_SITE_URL", "https://animedekho.tv").rstrip("/") + "/"
+        html = await http_client.get(url, headers={"Referer": site_ref})
         m = re.search(r'ENCRYPTED_URL\s*=\s*["\']([^"\']+)["\']', html)
         if m:
             encrypted_url = m.group(1)
@@ -522,7 +526,7 @@ async def _resolve_vidsrc_xerver(url: str) -> dict | None:
     headers = {
         "Referer": url,
         "X-Requested-With": "XMLHttpRequest",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
     }
     try:
         resp_text = await http_client.get_no_cache(fetch_url, headers=headers)
@@ -573,7 +577,11 @@ async def _resolve_animedekho(url: str) -> dict | None:
                 if resp_text:
                     resp = json.loads(resp_text)
                     if resp and resp.get("sources"):
-                        worker = "https://young-dust-31f3.reimoto.workers.dev/?url="
+                        import os
+                        worker = os.environ.get(
+                            "CF_WORKER_PROXY_URL",
+                            "https://young-dust-31f3.reimoto.workers.dev/?url=",
+                        )
                         qualities = []
                         for s in resp["sources"]:
                             q_res = s.get("type", "auto")

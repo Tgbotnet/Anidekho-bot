@@ -7,7 +7,7 @@ from .admin import (
     cmd_adduser, cmd_removeuser, cmd_users,
     cmd_setchannellink,
     cmd_delete, delete_callback,
-    cmd_addbot, cmd_delbot, cmd_bots, cmd_setbotquality, cmd_refreshalbums, cmd_source,
+    cmd_addbot, cmd_delbot, cmd_bots, cmd_setbotquality, cmd_refreshalbums, cmd_source, source_callback,
     cmd_login, cmd_logout, cmd_userbot, cmd_cancel, cmd_autochannel,
     cmd_albummode, cmd_createchannel, cmd_mapchannel, cmd_unmapchannel, cmd_channels,
     cmd_health, cmd_logs, cmd_errors, cmd_clearerrors, health_callback,
@@ -19,7 +19,7 @@ from .admin import (
 from .admin_ai import cmd_setai, cmd_ai
 from .bypass import cmd_bypass
 from .worker_admin import (
-    cmd_stats, cmd_users_count, cmd_ban, cmd_unban,
+    cmd_stats, stats_callback, cmd_users_count, cmd_ban, cmd_unban,
     cmd_broadcast, cmd_pbroadcast, cmd_dbroadcast,
     cmd_fsub, cmd_fsub_mod, cmd_dlt_time, cmd_tutorial,
     dlt_time_callback, toggle_fsub_mod_callback, tutorial_callback,
@@ -27,6 +27,7 @@ from .worker_admin import (
 from .schedule import cmd_schedule, schedule_callback
 from .settings import cmd_commands, commands_callback, cmd_settings, settings_callback
 from .browser_source import cmd_browser_source, browser_source_callback
+from .connect import cmd_connect, connect_callback
 from bot.auto_delete import handle_close_dlt_notice
 
 
@@ -49,6 +50,7 @@ __all__ = [
     "cmd_startstyle", "cmd_startpic", "cmd_epstyle", "cmd_schedstyle", "start_callback",
     "cmd_setaudio", "map_audio_callback", "cmd_postsched",
     "cmd_browser_source", "browser_source_callback",
+    "cmd_connect", "connect_callback",
     "register_handlers",
 ]
 
@@ -134,9 +136,10 @@ def register_handlers(app: Client):
     app.add_handler(MessageHandler(cmd_errors, filters.command("errors") & filters.private))
     app.add_handler(MessageHandler(cmd_clearerrors, filters.command("clearerrors") & filters.private))
 
-    # Commands Navigator & Interactive Settings Panel
+    # Commands Navigator, Interactive Settings Panel & Connect Hub
     app.add_handler(MessageHandler(cmd_commands, filters.command("commands") & filters.private))
     app.add_handler(MessageHandler(cmd_settings, filters.command("settings") & filters.private))
+    app.add_handler(MessageHandler(cmd_connect, filters.command("connect") & filters.private))
 
     # Specific callbacks (before general router)
     app.add_handler(CallbackQueryHandler(start_callback, filters.regex(r"^start:")))
@@ -151,6 +154,10 @@ def register_handlers(app: Client):
     app.add_handler(CallbackQueryHandler(handle_close_dlt_notice, filters.regex(r"^close_dlt_notice$")))
     app.add_handler(CallbackQueryHandler(schedule_callback, filters.regex(r"^sch:")))
     app.add_handler(CallbackQueryHandler(browser_source_callback, filters.regex(r"^bs:")))
+    app.add_handler(CallbackQueryHandler(connect_callback, filters.regex(r"^conn:")))
+    app.add_handler(CallbackQueryHandler(source_callback, filters.regex(r"^src:")))
+    app.add_handler(CallbackQueryHandler(stats_callback, filters.regex(r"^stats:")))
+    app.add_handler(CallbackQueryHandler(connect_callback, filters.regex(r"^conn:")))
 
     # Callback queries (inline buttons)
     app.add_handler(CallbackQueryHandler(callback_router))

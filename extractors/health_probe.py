@@ -25,9 +25,24 @@ log = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT = aiohttp.ClientTimeout(total=8, connect=5)
 _PROBE_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    ),
     "Range": "bytes=0-65535",
 }
+
+import weakref
+_LOOP_SESSIONS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, aiohttp.ClientSession] = weakref.WeakKeyDictionary()
+
+
+def _get_probe_session() -> aiohttp.ClientSession:
+    loop = asyncio.get_running_loop()
+    sess = _LOOP_SESSIONS.get(loop)
+    if sess is None or sess.closed:
+        sess = aiohttp.ClientSession(timeout=_PROBE_TIMEOUT)
+        _LOOP_SESSIONS[loop] = sess
+    return sess
 
 # Hosts that answered 429 recently: skip network probes until cooldown ends
 # (self-inflicted rate limits made workers.dev ungated pages look dead).
@@ -179,8 +194,8 @@ async def probe_url_health(url: str, referer: str = "") -> dict:
         headers["Referer"] = referer
     t0 = time.perf_counter()
     try:
-        async with aiohttp.ClientSession(timeout=_PROBE_TIMEOUT, headers=headers) as sess:
-            async with sess.get(url, allow_redirects=True, **aiohttp_proxy_kwargs(url)) as resp:
+        sess = _get_probe_session()
+        async with sess.get(url, headers=headers, allow_redirects=True, **aiohttp_proxy_kwargs(url)) as resp:
                 res["status"] = resp.status
                 if resp.status == 429:
                     note_host_throttled(url)

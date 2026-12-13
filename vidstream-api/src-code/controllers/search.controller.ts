@@ -16,11 +16,12 @@ export default async function (req: Request, res: Response) {
         },
     };
 
-    const serverAjaxResponse = await axios.get(`${SRC_BASE_URL}/search?keyword=${req.query.q}&page=${req.query.page || 1}` as string, {
+    const srcHost = new URL(SRC_BASE_URL).host;
+    const serverAjaxResponse = await axios.get(`${SRC_BASE_URL}/search?keyword=${encodeURIComponent((req.query.q as string) || '')}&page=${req.query.page || 1}`, {
         headers: {
-            "Alt-Used": "vidstream.to",
-            "Host": "vidstream.to",
-            "Referer": `https://vidstream.to/series/${req.params.id}`,
+            "Alt-Used": srcHost,
+            "Host": srcHost,
+            "Referer": `${SRC_BASE_URL}/home`,
             "User-Agent": USER_AGENT_HEADER,
             "Accept-Encoding": ACCEPT_ENCODING_HEADER,
             Accept: ACCEPT_HEADER,

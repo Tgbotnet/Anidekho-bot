@@ -19,7 +19,7 @@ def _base_url() -> str:
         from config.settings import settings
         return settings.site.base_url.rstrip("/")
     except Exception:
-        return "https://animedekho.app"
+        return "https://animedekho.tv"
 
 
 # ── Regex patterns ────────────────────────────────────────────────
@@ -237,6 +237,44 @@ def parse_series_detail(html: str, slug: str) -> Series:
     )
 
 
+def _extract_bx_servers(soup: BeautifulSoup, post_id: int, base: str | None = None) -> list[VideoServer]:
+    """Extract VideoServer list from ``ul.bx-lst`` or fall back to ``trdekho`` server IDs."""
+    import base64
+    servers: list[VideoServer] = []
+    ul = soup.find("ul", class_="bx-lst")
+    if ul:
+        for a in ul.find_all("a"):
+            name = a.get_text(strip=True)
+            data_src = a.get("data-src", "")
+            if not data_src:
+                continue
+            try:
+                decoded = base64.b64decode(data_src).decode("utf-8")
+                srv_match = RE_TRDEKHO.search(decoded)
+                if srv_match:
+                    srv_id = int(srv_match.group(1))
+                elif "/embed/" in decoded:
+                    srv_id = 0  # VidStream
+                else:
+                    srv_id = -1
+                servers.append(VideoServer(
+                    name=name or f"Server {srv_id}",
+                    server_id=srv_id,
+                    proxy_url=decoded,
+                ))
+            except Exception:
+                pass
+
+    if not servers and post_id:
+        from config.settings import settings
+        root = (base or _base_url()).rstrip("/")
+        for sid, sname in settings.site.server_ids.items():
+            proxy = f"{root}/?trdekho={sid}&trid={post_id}&trtype=2"
+            int_sid = int(sid) if str(sid).isdigit() else 0
+            servers.append(VideoServer(name=sname, server_id=int_sid, proxy_url=proxy))
+    return servers
+
+
 def parse_episode_page(html: str, ep_slug: str) -> Episode:
     """Parse episode page — extract post ID and default server URL."""
     soup = BeautifulSoup(html, "html.parser")
@@ -255,41 +293,7 @@ def parse_episode_page(html: str, ep_slug: str) -> Episode:
     if trdekho_match:
         post_id = int(trdekho_match.group(2))
 
-    # Extract servers from bx-lst (base64 data-src)
-    import base64
-    servers = []
-    ul = soup.find("ul", class_="bx-lst")
-    if ul:
-        for a in ul.find_all("a"):
-            name = a.get_text(strip=True)
-            data_src = a.get("data-src", "")
-            if data_src:
-                try:
-                    decoded = base64.b64decode(data_src).decode("utf-8")
-                    srv_match = RE_TRDEKHO.search(decoded)
-                    if srv_match:
-                        srv_id = int(srv_match.group(1))
-                    elif "/embed/" in decoded:
-                        # New VidStream format: /embed/{post_id}/{season}-{ep}
-                        srv_id = 0  # VidStream
-                    else:
-                        srv_id = -1
-                    servers.append(VideoServer(
-                        name=name or f"Server {srv_id}",
-                        server_id=srv_id,
-                        proxy_url=decoded,
-                    ))
-                except Exception:
-                    pass
-
-    # If no servers from bx-lst, build from known trdekho IDs
-    if not servers and post_id:
-        from config.settings import settings
-        base = _base_url()
-        for sid, sname in settings.site.server_ids.items():
-            proxy = f"{base}/?trdekho={sid}&trid={post_id}&trtype=2"
-            int_sid = int(sid) if str(sid).isdigit() else 0
-            servers.append(VideoServer(name=sname, server_id=int_sid, proxy_url=proxy))
+    servers = _extract_bx_servers(soup, post_id)
 
     # Extract DGT post_id and episode_id
     dgt_post_id = 0
@@ -358,37 +362,7 @@ def parse_movie_page(html: str, slug: str) -> Movie:
     if trdekho_match:
         post_id = int(trdekho_match.group(2))
 
-    # Extract servers
-    import base64
-    servers = []
-    ul = soup.find("ul", class_="bx-lst")
-    if ul:
-        for a in ul.find_all("a"):
-            name = a.get_text(strip=True)
-            data_src = a.get("data-src", "")
-            if data_src:
-                try:
-                    decoded = base64.b64decode(data_src).decode("utf-8")
-                    srv_match = RE_TRDEKHO.search(decoded)
-                    if srv_match:
-                        srv_id = int(srv_match.group(1))
-                    elif "/embed/" in decoded:
-                        srv_id = 0  # VidStream
-                    else:
-                        srv_id = -1
-                    servers.append(VideoServer(
-                        name=name, server_id=srv_id, proxy_url=decoded,
-                    ))
-                except Exception:
-                    pass
-
-    if not servers and post_id:
-        from config.settings import settings
-        base = _base_url()
-        for sid, sname in settings.site.server_ids.items():
-            proxy = f"{base}/?trdekho={sid}&trid={post_id}&trtype=2"
-            int_sid = int(sid) if str(sid).isdigit() else 0
-            servers.append(VideoServer(name=sname, server_id=int_sid, proxy_url=proxy))
+    servers = _extract_bx_servers(soup, post_id)
 
     # Extract DGT movie post_id
     dgt_post_id = 0

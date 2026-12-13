@@ -82,7 +82,6 @@ def test_safe_label_hides_credentials():
 
 def test_all_telegram_clients_receive_the_mtproto_proxy(monkeypatch):
     pytest.importorskip("aiohttp")
-    pytest.importorskip("cloudscraper")
     enable_proxy(monkeypatch, MTPROXY_LINK)
 
     import bot.app as app_mod
@@ -117,25 +116,14 @@ def test_non_telegram_traffic_never_uses_a_proxy(monkeypatch):
     assert proxy.should_bypass_proxy("https://media.example/file") is True
 
 
-def test_cloudscraper_is_built_without_proxies(monkeypatch):
+def test_cf_bypass_session_is_built_without_proxies(monkeypatch):
     enable_proxy(monkeypatch)
-    calls = []
-    created = SimpleNamespace(proxies={})
+    from utils.cf_bypass import CFBypassSession
 
-    def create_scraper(**kwargs):
-        calls.append(kwargs)
-        return created
-
-    monkeypatch.setitem(
-        sys.modules,
-        "cloudscraper",
-        SimpleNamespace(create_scraper=create_scraper),
-    )
     result = proxy.create_scraper(browser={"browser": "chrome"})
 
-    assert calls == [{"browser": {"browser": "chrome"}}]
-    assert result is created
-    assert created.proxies == {}
+    assert isinstance(result, CFBypassSession)
+    assert result.proxies == {}
 
 
 def test_subprocess_environment_has_no_proxy_variables(monkeypatch):
@@ -160,7 +148,6 @@ def test_requests_session_configuration_is_a_noop(monkeypatch):
 
 def test_http_client_does_not_forward_a_proxy(monkeypatch):
     pytest.importorskip("aiohttp")
-    pytest.importorskip("cloudscraper")
     enable_proxy(monkeypatch)
     from utils.http import HTTPClient
 
@@ -185,7 +172,6 @@ def test_http_client_does_not_forward_a_proxy(monkeypatch):
 
 def test_http_client_session_constructor_has_no_invalid_proxy_argument(monkeypatch):
     pytest.importorskip("aiohttp")
-    pytest.importorskip("cloudscraper")
     from utils.http import HTTPClient
 
     session = MagicMock()

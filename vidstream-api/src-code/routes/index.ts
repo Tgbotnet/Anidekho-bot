@@ -14,11 +14,20 @@ import {
 import { RabbitStream } from "../parsers/index";
 
 export default (app: Express) => {
+    app.get('/health', (_req: Request, res: Response) => {
+        res.json({ ok: true, service: 'vidstream-api', timestamp: new Date().toISOString() });
+    });
+
     app.get('/decrypt', async (req: Request, res: Response) => {
+        const targetUrl = (req.query.url as string || '').trim();
+        if (!targetUrl || (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://'))) {
+            res.status(400).json({ error: 'Missing or invalid url parameter' });
+            return;
+        }
         try {
-            const result = await RabbitStream(req.query.url as string, (req.query.site as string) || "https://vidstream.to");
+            const result = await RabbitStream(targetUrl, (req.query.site as string) || process.env.VIDSTREAM_SRC_URL || "https://vidstream.to");
             res.json(result);
-        } catch (error) {
+        } catch (error: any) {
             res.status(500).json({ error: error.message });
         }
     });

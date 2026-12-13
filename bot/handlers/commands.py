@@ -99,10 +99,18 @@ def _start_caption(user_mention: str) -> str:
 
 
 def _start_markup(main_channel: str):
-    """The three buttons every /start screen shows."""
+    """Buttons shown on the /start welcome screen."""
     from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📡  Channel", url=main_channel)],
+        [
+            InlineKeyboardButton("▸ Recent", callback_data="rp:1"),
+            InlineKeyboardButton("▸ Sources", callback_data="bs:menu"),
+            InlineKeyboardButton("▸ Genres", callback_data="m:genres"),
+        ],
+        [
+            InlineKeyboardButton("📅 Schedule", callback_data="sch:today:1"),
+            InlineKeyboardButton("📡 Channel", url=main_channel),
+        ],
         [
             InlineKeyboardButton("▸ About", callback_data="start:about"),
             InlineKeyboardButton("▸ Help", callback_data="start:help"),

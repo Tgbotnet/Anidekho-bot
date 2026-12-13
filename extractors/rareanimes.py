@@ -6,7 +6,7 @@ import logging
 import re
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import create_scraper
 from utils.anilist import is_valid_poster_url
@@ -14,21 +14,45 @@ from utils.anilist import is_valid_poster_url
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class RareAnimesExtractor:
-    """Extracts Hindi dubbed anime episodes from RareAnimes (rareanimes.mov)."""
+    """Extracts Hindi dubbed anime episodes from RareAnimes (rareanimes.foo)."""
 
     def __init__(self):
-        self._base_url = "https://www.rareanimes.mov"
+        self._base_url = "https://www.rareanimes.foo"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
+    def _parse_listing(self, html_text: str) -> list[dict]:
+        from extractors._base import extract_poster_url
+        soup = BeautifulSoup(html_text, "html.parser")
+        results: list[dict] = []
+        seen: set[str] = set()
+        for h2 in soup.find_all(["h2", "h3", "h1"], class_=lambda c: c and "entry-title" in c):
+            a = h2.find("a", href=True)
+            if not a:
+                continue
+            href = a["href"]
+            if href in seen:
+                continue
+            seen.add(href)
+            title = a.get_text(strip=True)
+            if not title:
+                continue
+            art = h2.find_parent("article")
+            poster = extract_poster_url(art, self._base_url) if art else ""
+            results.append({
+                "title": title,
+                "url": href,
+                "poster": poster,
+                "source": "RareAnimes",
+            })
+        return results
 
     async def search(self, query: str) -> list[dict]:
         """Search RareAnimes catalog for anime series."""
@@ -38,54 +62,45 @@ class RareAnimesExtractor:
     def _sync_search(self, query: str) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import clean_search_query
         domains.live_base(self, "rareanimes")
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        search_query = clean_search_query(query)
         url = f"{self._base_url}/?s={quote_plus(search_query)}"
 
         try:
             r = s.get(url, timeout=12)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            seen = set()
-
-            for h2 in soup.find_all(["h2", "h3", "h1"], class_=lambda c: c and "entry-title" in c):
-                a = h2.find("a", href=True)
-                if not a:
-                    continue
-                href = a["href"]
-                if href in seen:
-                    continue
-                seen.add(href)
-                title = a.get_text(strip=True)
-
-                # Look for poster thumbnail in parent article
-                art = h2.find_parent("article")
-                poster = ""
-                if art:
-                    img = art.find("img")
-                    if img:
-                        p_url = img.get("src") or img.get("data-src", "")
-                        if is_valid_poster_url(p_url):
-                            poster = p_url
-
-                results.append({
-                    "title": title,
-                    "url": href,
-                    "poster": poster,
-                    "source": "RareAnimes",
-                })
-
-            return results
+            return self._parse_listing(r.text)
         except Exception as e:
             log.warning("RareAnimes search failed for '%s': %s", query, e)
             return []
+
+    async def get_recent(self, page: int = 1) -> list[dict]:
+        """Fetch recently released anime from RareAnimes."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_get_recent, page)
+
+    def _sync_get_recent(self, page: int = 1) -> list[dict]:
+        s = _get_scraper()
+        from extractors import domains
+        domains.live_base(self, "rareanimes")
+        candidates = (
+            [f"{self._base_url}/home/page/{page}/", f"{self._base_url}/page/{page}/?s="]
+            if page > 1
+            else [f"{self._base_url}/home/", f"{self._base_url}/page/1/?s="]
+        )
+        for url in candidates:
+            try:
+                r = s.get(url, timeout=12)
+                if r.status_code != 200:
+                    continue
+                items = self._parse_listing(r.text)
+                if items:
+                    return items
+            except Exception as e:
+                log.warning("RareAnimes get_recent failed (%s): %s", url, e)
+        return []
 
     async def resolve_episode(
         self,
@@ -113,25 +128,8 @@ class RareAnimesExtractor:
             return None
 
         # V3 #5: confident title match (no single-keyword guess).
-        from utils.anime_match import is_confident_match, matches_season
-        # Pick best season matching post with strict title verification
-        target_post = None
-        for res in search_results:
-            t = res.get("title", "")
-            href = res.get("url", "")
-            if not is_confident_match(anime_title, t, href):
-                continue
-            if (
-                f"season {season}" in t.lower()
-                or f"season {season:02d}" in t.lower()
-                or f"s{season}" in t.lower()
-                or f"s{season:02d}" in t.lower()
-                or (season == 1 and "season" not in t.lower() and "s0" not in t.lower() and "s1" not in t.lower())
-            ):
-                if not matches_season(t, href, season):
-                    continue
-                target_post = res
-                break
+        from extractors._base import pick_confident_post
+        target_post = pick_confident_post(search_results, anime_title, season)
 
         if not target_post:
             log.info("RareAnimes: No verified season %d post for '%s'", season, anime_title)

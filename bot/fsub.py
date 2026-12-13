@@ -105,20 +105,22 @@ async def send_fsub_prompt(
     except Exception as e:
         log.debug("fsub_pic lookup failed: %s", e)
 
+    from bot.ui import TelegramScreen, reply_screen
+    screen = TelegramScreen(text, f"<h1>🔒 Join Required</h1><blockquote>{text}</blockquote>")
     if pic:
         try:
             from utils.helpers import resolve_photo_source
-            await message.reply_photo(
+            await reply_screen(
+                message,
+                screen,
                 photo=resolve_photo_source(pic),
-                caption=text,
-                parse_mode=enums.ParseMode.HTML,
                 reply_markup=markup,
             )
             return
         except Exception as e:
             log.warning("FSub banner could not be sent (%s) — falling back to text", e)
 
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    await reply_screen(message, screen, reply_markup=markup)
 
 
 async def check_fsub(

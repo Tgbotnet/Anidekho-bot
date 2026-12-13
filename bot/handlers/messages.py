@@ -34,6 +34,13 @@ async def handle_text(client: Client, message: Message):
         await message.reply_text(reply_text, parse_mode=enums.ParseMode.HTML)
         return
 
+    # Check if owner is replying to a /connect setup prompt
+    if user:
+        from bot.handlers.connect import has_pending_connect_input, handle_connect_input
+        if has_pending_connect_input(user.id):
+            if await handle_connect_input(client, message):
+                return
+
     # Direct Anime Name Feature Toggle (Issue #9)
     from bot.database import db
     auto_search_enabled = True

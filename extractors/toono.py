@@ -6,7 +6,7 @@ import logging
 import re
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import create_scraper
 from utils.anilist import is_valid_poster_url
@@ -15,10 +15,9 @@ from extractors.resolver import resolve_player_url
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class ToonoExtractor:
@@ -27,7 +26,7 @@ class ToonoExtractor:
     def __init__(self):
         self._base_url = "https://toono.app"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
 
@@ -39,13 +38,9 @@ class ToonoExtractor:
     def _sync_search(self, query: str) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import clean_search_query
         domains.live_base(self, "toono")
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        search_query = clean_search_query(query)
         url = f"{self._base_url}/?s={quote_plus(search_query)}"
 
         try:

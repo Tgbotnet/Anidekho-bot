@@ -195,6 +195,15 @@ class Config:
     ]
     DEFAULT_QUALITIES = ["480p", "720p", "1080p", "4K"]
 
+    # ── Cloudflare Bypass API (cf-bypass.go.altare.global) ───────────────
+    CF_BYPASS_URL = os.environ.get("CF_BYPASS_URL", "https://cf-bypass.go.altare.global").strip()
+    CF_BYPASS_API_KEY = (
+        os.environ.get("CF_BYPASS_API_KEY")
+        or os.environ.get("CF_BYPASS_KEY")
+        or os.environ.get("CF_BYPASS_AUTH_KEY")
+        or ""
+    ).strip()
+
     # ── System & Logging ──────────────────────────────────────────────────
     LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 

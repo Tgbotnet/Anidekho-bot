@@ -1804,21 +1804,22 @@ async def _build_episode_caption_and_markup(
         """V3 #15: per-quality worker username; every fallback is logged."""
         return _worker_username_for_quality(q_label, bname)
 
+    from bot.emojis import BULLET, DOT, LINE
     caption_lines = [
-        f"✦ <b>{htmlmod.escape(s_title)}</b> ✦",
-        f"Season {season_num:02d} • Episode {ep_num:02d}",
-        "━━━━━━━━━━━━━━━━━━",
+        f"📺  <b>{htmlmod.escape(s_title)}</b>",
+        f"<code>S{season_num:02d} {DOT} EP {ep_num:02d}</code>",
+        LINE,
     ]
     if audio_str:
-        caption_lines.append(f"⬡ <b>Audio:</b> {audio_str}")
+        caption_lines.append(f"{BULLET} <b>Audio:</b> <code>{htmlmod.escape(audio_str)}</code>")
     if status:
-        caption_lines.append(f"⬡ <b>Status:</b> {status}")
+        caption_lines.append(f"{BULLET} <b>Status:</b> <code>{htmlmod.escape(str(status))}</code>")
     if total_eps:
-        caption_lines.append(f"⬡ <b>Total Episodes:</b> {total_eps}")
+        caption_lines.append(f"{BULLET} <b>Episodes:</b> <code>{total_eps}</code>")
     if genres_str:
-        caption_lines.append(f"\n✦ <b>Genres:</b> {genres_str}")
-    caption_lines.append("━━━━━━━━━━━━━━━━━━")
-    caption_lines.append(f"✦ <b>Powered By:</b> @{bname}")
+        caption_lines.append(f"{BULLET} <b>Genres:</b> {genres_str}")
+    caption_lines.append(LINE)
+    caption_lines.append(f"📡 <b>Powered by:</b> @{bname}")
     caption = "\n".join(caption_lines)
 
     slug = series_slug or re.sub(r'[^a-zA-Z0-9]+', '-', s_title).strip('-').lower()

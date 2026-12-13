@@ -8,17 +8,20 @@ import logging
 import re
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import create_scraper
+from extractors._base import (
+    clean_search_query,
+    get_shared_scraper,
+    parse_wordpress_articles,
+)
 
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    return get_shared_scraper()
 
 
 class ToonflixExtractor:
@@ -27,7 +30,7 @@ class ToonflixExtractor:
     def __init__(self):
         self._base_url = "https://toonflix.in"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
 
@@ -45,21 +48,9 @@ class ToonflixExtractor:
             r = s.get(url, timeout=15)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            for a in soup.find_all("article"):
-                link = a.find("a", href=True)
-                title_el = a.find(["h2", "h3", "h4", "h1"])
-                img = a.find("img")
-                if link and title_el:
-                    raw_p = img.get("src") or img.get("data-src", "") if img else ""
-                    from utils.anilist import is_valid_poster_url
-                    results.append({
-                        "title": title_el.get_text(strip=True),
-                        "url": link["href"],
-                        "poster": raw_p if is_valid_poster_url(raw_p) else "",
-                    })
-            return results
+            return parse_wordpress_articles(
+                r.text, source_name="ToonFlix", base_url=self._base_url, include_source=False,
+            )
         except Exception as e:
             log.warning("ToonFlix search failed for '%s': %s", query, e)
             return []
@@ -78,27 +69,9 @@ class ToonflixExtractor:
             r = s.get(url, timeout=15)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            seen = set()
-            for a in soup.find_all("article"):
-                link = a.find("a", href=True)
-                title_el = a.find(["h2", "h3", "h4", "h1"])
-                img = a.find("img")
-                if link and title_el:
-                    href = link["href"]
-                    if href in seen:
-                        continue
-                    seen.add(href)
-                    raw_p = img.get("src") or img.get("data-src", "") if img else ""
-                    from utils.anilist import is_valid_poster_url
-                    results.append({
-                        "title": title_el.get_text(strip=True),
-                        "url": href,
-                        "poster": raw_p if is_valid_poster_url(raw_p) else "",
-                        "source": "ToonFlix",
-                    })
-            return results
+            return parse_wordpress_articles(
+                r.text, source_name="ToonFlix", base_url=self._base_url,
+            )
         except Exception as e:
             log.warning("ToonFlix get_recent failed (page %d): %s", page, e)
             return []

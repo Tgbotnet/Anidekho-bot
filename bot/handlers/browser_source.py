@@ -53,8 +53,13 @@ async def cmd_browser_source(client: Client, message: Message):
 
 
 async def _show_sources_menu(client: Client, target: Message | CallbackQuery):
+    from bot.source_config import get_default_source
+    try:
+        default_src = await get_default_source()
+    except Exception:
+        default_src = None
     screen = sources_screen(BROWSE_SOURCES)
-    markup = browse_source_menu(BROWSE_SOURCES)
+    markup = browse_source_menu(BROWSE_SOURCES, default_source=default_src)
 
     if isinstance(target, CallbackQuery):
         try:

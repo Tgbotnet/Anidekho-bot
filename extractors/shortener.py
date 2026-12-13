@@ -56,7 +56,6 @@ _SHORTENER_DOMAINS: dict[str, str] = {
     "filepress.site": "filepress",
     "filepress.store": "filepress",
     "codedew.com": "codedew",
-    "archive.toonworld4all.me": "generic",
 }
 
 _AD_AND_TRACKING_DOMAINS = {
@@ -112,8 +111,18 @@ def is_valid_media_destination(url: str) -> bool:
         if any(ad_dom in host for ad_dom in _AD_AND_TRACKING_DOMAINS):
             return False
 
-        # Cannot be an intermediate redirect script or archive link
-        if "redirect/main.php" in path or "archive.toonworld4all" in host:
+        # Cannot be an intermediate redirect script or archive/locker landing page
+        if (
+            "redirect/main.php" in path
+            or "archive.toonworld4all" in host
+            or "fpgo.xyz" in host
+            or "filepress." in host
+            or "gdflix." in host
+            or "gdtot." in host
+            or "mega.nz" in host
+        ):
+            return False
+        if "drive.google.com" in host and ("/file/" in path or "/drive/" in path):
             return False
 
         # Cannot be an intermediate HubCloud drive landing page
@@ -995,7 +1004,16 @@ async def _bypass_adlinkfly(url: str, http_client, handler_name: str) -> str | N
         return None
 
     challenge = detect_protection_challenge(html)
-    if challenge:
+    turnstile_token: str | None = None
+    if challenge == "Cloudflare Turnstile":
+        sk_m = re.search(r'data-sitekey=["\']([^"\']+)["\']', html, re.I)
+        if sk_m:
+            from utils.cf_bypass import solve_turnstile
+            turnstile_token = await solve_turnstile(url, sk_m.group(1))
+        if not turnstile_token:
+            log.warning("[%s] Unsupported interactive %s challenge on %s", handler_name, challenge, url)
+            return None
+    elif challenge:
         log.warning("[%s] Unsupported interactive %s challenge on %s", handler_name, challenge, url)
         return None
 
@@ -1024,6 +1042,8 @@ async def _bypass_adlinkfly(url: str, http_client, handler_name: str) -> str | N
 
         if not data:
             continue
+        if turnstile_token:
+            data.setdefault("cf-turnstile-response", turnstile_token)
 
         try:
             resp_text = await http_client.post(
@@ -1067,76 +1087,80 @@ async def _bypass_droplink(url: str, http_client) -> str | None:
     return await _bypass_adlinkfly(url, http_client, "droplink")
 
 
-async def _bypass_shrinkme(url: str, http_client) -> str | None:
-    # 1. Fast direct MrProBlogger bypass (studied from IndraYuda13/shortlink-bypass-bot)
+def _bypass_shrinkme_sync(url: str) -> str | None:
+    """Fast synchronous HTTP bypass for ShrinkMe / MrProBlogger."""
+    alias = urlparse(url).path.strip("/")
+    if not alias:
+        return None
+    import requests
+    from bs4 import BeautifulSoup
+    from utils.proxy import configure_requests_session
+
+    sess = configure_requests_session(requests.Session())
+    sess.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    })
     try:
-        alias = urlparse(url).path.strip("/")
-        if alias:
-            import asyncio
-            from bs4 import BeautifulSoup
-
-            def _sync_direct_mrproblogger():
-                import requests
-                from utils.proxy import configure_requests_session
-                sess = configure_requests_session(requests.Session())
-                sess.headers.update({
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-US,en;q=0.9",
-                })
-                mr_url = f"https://en.mrproblogger.com/{alias}"
-                r = sess.get(mr_url, headers={"Referer": "https://themezon.net/"}, timeout=15)
-                soup = BeautifulSoup(r.text, "html.parser")
-                form = soup.select_one("form#go-link")
-                if not form:
-                    # ThemeZon hop fallback
-                    try:
-                        hop = sess.post(
-                            "https://themezon.net/?redirect_to=random",
-                            data={"newwpsafelink": alias},
-                            headers={"Referer": "https://themezon.net/", "Origin": "https://themezon.net"},
-                            timeout=12,
-                            allow_redirects=False,
-                        )
-                        next_loc = hop.headers.get("Location")
-                        if next_loc:
-                            r = sess.get(mr_url, headers={"Referer": next_loc}, timeout=15)
-                            soup = BeautifulSoup(r.text, "html.parser")
-                            form = soup.select_one("form#go-link")
-                    except Exception:
-                        pass
-                if not form:
-                    return None
-                hidden = {inp.get("name"): inp.get("value", "") for inp in form.select("input[name]")}
-                action = urljoin(r.url, form.get("action") or "/links/go")
-                counter = 12
-                m = re.search(r"counter_value[\"']?\s*:\s*[\"']?(\d+)", r.text)
-                if m:
-                    try:
-                        counter = max(4, min(int(m.group(1)), 15))
-                    except Exception:
-                        pass
-                time.sleep(counter)
-                go_resp = sess.post(
-                    action,
-                    data=hidden,
-                    headers={
-                        "Referer": r.url,
-                        "Origin": f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}",
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Accept": "application/json, text/javascript, */*; q=0.01",
-                    },
-                    timeout=20,
+        mr_url = f"https://en.mrproblogger.com/{alias}"
+        r = sess.get(mr_url, headers={"Referer": "https://themezon.net/"}, timeout=15)
+        soup = BeautifulSoup(r.text, "html.parser")
+        form = soup.select_one("form#go-link")
+        if not form:
+            try:
+                hop = sess.post(
+                    "https://themezon.net/?redirect_to=random",
+                    data={"newwpsafelink": alias},
+                    headers={"Referer": "https://themezon.net/", "Origin": "https://themezon.net"},
+                    timeout=12,
+                    allow_redirects=False,
                 )
-                if go_resp.status_code == 200:
-                    data = go_resp.json()
-                    return data.get("url")
-                return None
+                next_loc = hop.headers.get("Location")
+                if next_loc:
+                    r = sess.get(mr_url, headers={"Referer": next_loc}, timeout=15)
+                    soup = BeautifulSoup(r.text, "html.parser")
+                    form = soup.select_one("form#go-link")
+            except Exception:
+                pass
+        if not form:
+            return None
+        hidden = {inp.get("name"): inp.get("value", "") for inp in form.select("input[name]")}
+        action = urljoin(r.url, form.get("action") or "/links/go")
+        counter = 12
+        m = re.search(r"counter_value[\"']?\s*:\s*[\"']?(\d+)", r.text)
+        if m:
+            try:
+                counter = max(4, min(int(m.group(1)), 15))
+            except Exception:
+                pass
+        time.sleep(counter)
+        go_resp = sess.post(
+            action,
+            data=hidden,
+            headers={
+                "Referer": r.url,
+                "Origin": f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}",
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+            },
+            timeout=20,
+        )
+        if go_resp.status_code == 200:
+            data = go_resp.json()
+            return data.get("url")
+    except Exception as e:
+        log.debug("Direct MrProBlogger bypass error: %s", e)
+    return None
 
-            loop = asyncio.get_running_loop()
-            res = await loop.run_in_executor(None, _sync_direct_mrproblogger)
-            if res:
-                return res
+
+async def _bypass_shrinkme(url: str, http_client) -> str | None:
+    try:
+        import asyncio
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, _bypass_shrinkme_sync, url)
+        if res:
+            return res
     except Exception as e:
         log.debug("Direct MrProBlogger bypass error: %s", e)
 
@@ -1282,6 +1306,8 @@ async def _bypass_filepress(url: str, http_client) -> str | None:
             return dest
 
     stream_m = re.search(r'["\'](https?://[^"\']+\.(?:mp4|mkv|m3u8)[^"\']*)["\']', html, re.I)
+    if stream_m and is_valid_media_destination(stream_m.group(1)):
+        return stream_m.group(1)
     return None
 
 

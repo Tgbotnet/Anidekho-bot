@@ -45,7 +45,9 @@ BROWSE_SOURCES: list[tuple[str, str, str]] = [
     ("4KHDHub", "BluRay & Multi-Audio", "🎬"),
     ("AnimeDubHindi", "Multi-Audio Dubs & DDL", "🎙️"),
     ("ToonWorld4All", "TW4All Catalog Releases", "🌍"),
+    ("RareAnimes", "Hindi Dubbed Series & Movies", "💎"),
     ("TOONo", "Anime Series Collection", "🎭"),
+    ("ToonAnime", "Multi-Audio Mirrors", "📺"),
 ]
 
 

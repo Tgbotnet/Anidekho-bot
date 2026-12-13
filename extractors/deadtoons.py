@@ -7,7 +7,7 @@ import re
 import time
 from urllib.parse import quote_plus, urljoin, urlparse
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 import requests
 
 from utils.proxy import configure_requests_session, create_scraper
@@ -17,10 +17,9 @@ from utils.anime_match import is_confident_match, matches_season, normalize_qual
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class DeadToonsExtractor:
@@ -30,7 +29,7 @@ class DeadToonsExtractor:
         self._base_url = "https://deadtoons.sbs"
         self._api_base = "https://api.deadbase.host/api/v1/public"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
     async def search(self, query: str) -> list[dict]:
@@ -301,7 +300,7 @@ class DeadToonsExtractor:
 
     def _resolve_via_api(
         self,
-        s: cloudscraper.CloudScraper,
+        s: requests.Session,
         soup: BeautifulSoup,
         target_post: dict,
         season: int,
@@ -592,7 +591,7 @@ class DeadToonsExtractor:
         return None
 
 
-    def _unlock_server(self, s: cloudscraper.CloudScraper, link_server_id: int) -> str | None:
+    def _unlock_server(self, s: requests.Session, link_server_id: int) -> str | None:
         """Unlock a DeadToons server mirror via fast shortener bypass (Shrinkme / MrProBlogger)."""
         try:
             # 1. Check if server link is already unlocked
@@ -668,7 +667,7 @@ class DeadToonsExtractor:
 
     # ── Multi-quality helpers (backs /bypass "all qualities") ──────────────
 
-    def _resolve_unlocked_url(self, s: cloudscraper.CloudScraper, unlocked: str) -> str | None:
+    def _resolve_unlocked_url(self, s: requests.Session, unlocked: str) -> str | None:
         """Map a raw unlocked mirror URL to a direct media URL."""
         low = (unlocked or "").lower()
         if "hubcloud" in low or "gamerxyt" in low:
@@ -679,7 +678,7 @@ class DeadToonsExtractor:
             return f"https://pixeldrain.com/api/file/{fid}"
         return unlocked
 
-    def _unlock_to_media(self, s: cloudscraper.CloudScraper, link_server_id: int) -> str | None:
+    def _unlock_to_media(self, s: requests.Session, link_server_id: int) -> str | None:
         """Unlock a server link and resolve it to a direct media URL.
 
         HubCloud/Gamerxyt drive pages resolve to the Google CDN stream,
@@ -691,7 +690,7 @@ class DeadToonsExtractor:
             return None
         return self._resolve_unlocked_url(s, unlocked)
 
-    def extract_filename(self, s: cloudscraper.CloudScraper, unlocked_url: str) -> str | None:
+    def extract_filename(self, s: requests.Session, unlocked_url: str) -> str | None:
         """Best-effort download filename from an unlocked URL.
 
         HubCloud/GDflix drive pages put the filename in <title>; Pixeldrain
@@ -739,7 +738,7 @@ class DeadToonsExtractor:
             log.debug("DeadToons filename lookup failed for %s: %s", (unlocked_url or "")[:80], e)
         return None
 
-    def search_slug(self, s: cloudscraper.CloudScraper, name: str) -> str | None:
+    def search_slug(self, s: requests.Session, name: str) -> str | None:
         """Resolve an anime title to its public-API slug (confident match only)."""
         try:
             r = s.get(f"{self._api_base}/anime/search", params={"q": name}, timeout=12)
@@ -759,7 +758,7 @@ class DeadToonsExtractor:
             log.debug("DeadToons anime search failed for %r: %s", name, e)
             return None
 
-    def get_episode_links(self, s: cloudscraper.CloudScraper, slug: str, season: int, episode: int) -> dict | None:
+    def get_episode_links(self, s: requests.Session, slug: str, season: int, episode: int) -> dict | None:
         """Fetch the public episode payload (ALL qualities + their servers)."""
         try:
             r = s.get(f"{self._api_base}/anime/{slug}/season/{season}/episode/{episode}", timeout=12)
@@ -772,7 +771,7 @@ class DeadToonsExtractor:
             log.debug("DeadToons episode API failed for %s %sx%s: %s", slug, season, episode, e)
             return None
 
-    def _bypass_own_shortener(self, s: cloudscraper.CloudScraper, token: str) -> str | None:
+    def _bypass_own_shortener(self, s: requests.Session, token: str) -> str | None:
         """Bypass DeadToons' own shortener (animedigest.world / own-shortener gate).
 
         Pure API: POST gate → wait the timer → POST continue, which returns the
@@ -805,82 +804,9 @@ class DeadToonsExtractor:
         return None
 
     def _bypass_shrinkme_shortlink(self, short_url: str) -> str | None:
-        """Fast HTTP bypass for Shrinkme / MrProBlogger without browser overhead."""
-        alias = urlparse(short_url).path.strip("/")
-        if not alias:
-            return None
-
-        sess = configure_requests_session(requests.Session())
-        sess.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        })
-
-        try:
-            mr_url = f"https://en.mrproblogger.com/{alias}"
-            r = sess.get(mr_url, headers={"Referer": "https://themezon.net/"}, timeout=15)
-            soup = BeautifulSoup(r.text, "html.parser")
-            form = soup.select_one("form#go-link")
-
-            # Fallback to ThemeZon hop if direct MrProBlogger form is missing
-            if not form:
-                try:
-                    hop = sess.post(
-                        "https://themezon.net/?redirect_to=random",
-                        data={"newwpsafelink": alias},
-                        headers={"Referer": "https://themezon.net/", "Origin": "https://themezon.net"},
-                        timeout=12,
-                        allow_redirects=False,
-                    )
-                    next_url = hop.headers.get("Location")
-                    if next_url:
-                        r = sess.get(mr_url, headers={"Referer": next_url}, timeout=15)
-                        soup = BeautifulSoup(r.text, "html.parser")
-                        form = soup.select_one("form#go-link")
-                except Exception as he:
-                    log.debug("ThemeZon hop attempt failed: %s", he)
-
-            if not form:
-                log.warning("DeadToons: Shrinkme go-link form not found for %s", alias)
-                return None
-
-            hidden = {inp.get("name"): inp.get("value", "") for inp in form.select("input[name]")}
-            action = urljoin(r.url, form.get("action") or "/links/go")
-
-            # Extract counter timer if available, default to 12s
-            counter = 12
-            m = re.search(r"counter_value[\"']?\s*:\s*[\"']?(\d+)", r.text)
-            if m:
-                try:
-                    counter = max(4, min(int(m.group(1)), 15))
-                except Exception:
-                    pass
-
-            time.sleep(counter)
-
-            go_resp = sess.post(
-                action,
-                data=hidden,
-                headers={
-                    "Referer": r.url,
-                    "Origin": f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}",
-                    "X-Requested-With": "XMLHttpRequest",
-                    "Accept": "application/json, text/javascript, */*; q=0.01",
-                },
-                timeout=20,
-            )
-
-            if go_resp.status_code == 200:
-                data = go_resp.json()
-                cb_url = data.get("url")
-                if cb_url:
-                    return cb_url
-
-        except Exception as e:
-            log.warning("DeadToons _bypass_shrinkme_shortlink failed for %s: %s", short_url, e)
-
-        return None
+        """Delegate ShrinkMe / MrProBlogger bypass to shared shortener helper."""
+        from extractors.shortener import _bypass_shrinkme_sync
+        return _bypass_shrinkme_sync(short_url)
 
 
 deadtoons = DeadToonsExtractor()

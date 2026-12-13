@@ -20,10 +20,8 @@ BASE_URL = "https://www.animedubhindi.link"
 
 
 def _get_scraper():
-    from utils.proxy import create_scraper
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class AnimeDubHindiExtractor:
@@ -119,36 +117,16 @@ class AnimeDubHindiExtractor:
     def _sync_get_recent(self, page: int = 1) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import parse_wordpress_articles
         domains.live_base(self, "animedubhindi", attr="base_url")
         url = f"{self.base_url}/page/{page}/" if page > 1 else self.base_url
         try:
             r = s.get(url, timeout=12)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            seen = set()
-            for art in soup.find_all("article"):
-                a = art.find("a", href=True)
-                title_el = art.find(["h1", "h2", "h3", "h4"])
-                img = art.find("img")
-                if a and title_el:
-                    href = a["href"]
-                    if href in seen:
-                        continue
-                    seen.add(href)
-                    title = title_el.get_text(strip=True)
-                    raw_p = ""
-                    if img:
-                        raw_p = img.get("src") or img.get("data-src", "")
-                    from utils.anilist import is_valid_poster_url
-                    results.append({
-                        "title": title,
-                        "url": href,
-                        "poster": raw_p if is_valid_poster_url(raw_p) else "",
-                        "source": "AnimeDubHindi",
-                    })
-            return results
+            return parse_wordpress_articles(
+                r.text, source_name="AnimeDubHindi", base_url=self.base_url,
+            )
         except Exception as e:
             log.warning("AnimeDubHindi get_recent failed (page %d): %s", page, e)
             return []

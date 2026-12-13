@@ -30,33 +30,48 @@ log = logging.getLogger(__name__)
 
 #: Known candidate origins per source key, best-first.
 KNOWN_ALTERNATES: dict[str, list[str]] = {
-    "animedekho": ["https://animedekho.tv", "https://animedekho.app"],
+    "animedekho": ["https://animedekho.tv"],
     "toonflix": ["https://toonflix.in"],
-    "animedrive": ["https://animedrive.cc", "https://animedrive.me"],
+    "animedrive": [
+        "https://animedrive.in",
+        "https://animedrive.cc",
+        "https://animedrive.me",
+    ],
     "toonanime": [
+        "https://toonanime.cc",
         "https://toonanime.biz",
         "https://toonanime.tv",
-        "https://toonanime.cc",
         "https://toonanimes.com",
     ],
     "toono": ["https://toono.app"],
-    "rareanimes": ["https://www.rareanimes.mov", "https://rareanimes.mov"],
+    "rareanimes": [
+        "https://www.rareanimes.foo",
+        "https://rareanimes.foo",
+        "https://www.rareanimes.mov",
+        "https://rareanimes.mov",
+    ],
     "deadtoons": ["https://deadtoons.sbs"],
     "toonworld4all": ["https://toonworld4all.me"],
     "animedubhindi": ["https://www.animedubhindi.link"],
     "4khdhub": ["https://4khdhub.one"],
 }
 
-#: Hosts/paths that mean "this mirror is parked/squatted" — never select them.
+#: Hosts/paths that mean "this mirror is parked/squatted/redirect-hijacked" — never select them.
 _PARKED_HINTS = (
     "expireddomains", "sedo", "bodis", "parking", "/lander", "afternic",
-    "dan.com", "hugedomains", "?subid1=",
+    "dan.com", "hugedomains", "?subid1=", "?tkn=", "domain is parked",
+    "explmclk.com", "ehajip.com", "1rka4.buzz", "fornosicilianoastoria",
+    "8kbet.", "has moved to official domain",
 )
 _PARKED_HOST_RE = re.compile(r"^ww\d+\.", re.I)
 
 _OK_TTL = 3600.0      # a resolved origin is good for an hour
 _FAIL_TTL = 120.0     # remember a dead candidate briefly
 _TIMEOUT = 10.0
+_DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+)
 
 #: key -> (expiry_ts, origin)
 _cache: dict[str, tuple[float, str]] = {}
@@ -78,7 +93,10 @@ def _is_parked(final_url: str, body: str = "") -> bool:
     host = urlparse(final_url or "").netloc or ""
     if _PARKED_HOST_RE.match(host):
         return True
-    hay = (host + "/" + urlparse(final_url or "").path).lower() + " " + (body or "").lower()[:4000]
+    low_body = (body or "").lower()[:6000]
+    if "window.location.replace" in low_body and len(body or "") < 2000:
+        return True
+    hay = (host + "/" + urlparse(final_url or "").path + "?" + urlparse(final_url or "").query).lower() + " " + low_body
     return any(h in hay for h in _PARKED_HINTS)
 
 
@@ -117,8 +135,7 @@ def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate
         return hit
 
     import requests
-    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-          "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+    ua = _DEFAULT_UA
     for cand in cands:
         origin = _norm_origin(cand)
         if not origin:
@@ -126,6 +143,13 @@ def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate
         try:
             r = requests.get(origin, timeout=_TIMEOUT, allow_redirects=True,
                              headers={"User-Agent": ua}, proxies=requests_proxies(origin))
+            if r.status_code in (403, 503):
+                try:
+                    from utils.proxy import create_scraper
+                    sc = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+                    r = sc.get(origin, timeout=_TIMEOUT, allow_redirects=True)
+                except Exception:
+                    pass
             final = _norm_origin(r.url) or origin
             if r.status_code == 200 and not _is_parked(r.url, r.text):
                 if validate is not None and not validate(r.text, r.url):
@@ -158,8 +182,7 @@ async def resolve_base_async(key: str, candidates: list[str] | None = None, *, v
 
     import aiohttp
     to = aiohttp.ClientTimeout(total=_TIMEOUT)
-    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-          "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+    ua = _DEFAULT_UA
     try:
         async with aiohttp.ClientSession(timeout=to) as sess:
             for cand in cands:
@@ -217,3 +240,9 @@ def live_base(obj, key: str, candidates: list[str] | None = None,
     except Exception as e:
         log.debug("domains: live_base(%s) failed: %s", key, e)
         return getattr(obj, attr, default)
+
+
+def cached_origins() -> dict[str, str]:
+    """Return currently cached live origins (non-expired) for diagnostics."""
+    now = time.time()
+    return {k: v[1] for k, v in _cache.items() if v[0] > now}

@@ -37,17 +37,16 @@ import logging
 import re
 from urllib.parse import quote_plus
 
-import cloudscraper
+import requests
 from bs4 import BeautifulSoup
 from utils.proxy import create_scraper
 
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 #: Tile must show at least one of these to count as anime.
@@ -102,7 +101,7 @@ class FourKHDHubExtractor:
         self._base_url = "https://4khdhub.one"
         self._anime_path = "/category/anime/"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
     # ── helpers ──────────────────────────────────────────────────────────
@@ -378,6 +377,20 @@ class FourKHDHubExtractor:
             log.info("4KHDHub: mediator unlock failed (%s)", mediator[:70])
             return None
 
+        # If mediator returned a HubDrive page, unpack its HubCloud / direct mirror first
+        if "hubdrive" in final_url.lower():
+            try:
+                r_hd = s.get(final_url, timeout=15)
+                if r_hd.status_code == 200:
+                    soup_hd = BeautifulSoup(r_hd.text, "html.parser")
+                    for a_hd in soup_hd.find_all("a", href=True):
+                        h_hd = a_hd["href"]
+                        if any(x in h_hd.lower() for x in ("hubcloud", "gamerxyt", "cloudflarestorage", "storage.googleapis", "googleusercontent")):
+                            final_url = h_hd
+                            break
+            except Exception as e:
+                log.debug("4KHDHub: hubdrive unpack note: %s", e)
+
         stream = None
         if any(x in final_url.lower() for x in ("hubcloud", "gamerxyt")):
             try:
@@ -398,27 +411,30 @@ class FourKHDHubExtractor:
             "verified_quality": quality or "",
             "size_mb": size,
             "server": "4KHDHub",
-            "referer": "https://4khdhub.one/",
+            "referer": f"{self._base_url.rstrip('/')}/",
             "poster": poster,
         }
 
     def _unlock_mediator(self, mediator_url: str) -> str | None:
         """Clear the ad-gate mediator and return the real HubCloud (or stream) URL.
 
-        Runs the shared Playwright browser synchronously (we are already inside
-        a thread executor). Returns ``None`` when the browser is unavailable.
+        Tries fast direct s-b0t/greenmotors HTTP decoding first (no browser
+        required), then falls back to the Playwright browser when available.
         """
+        ref = f"{self._base_url.rstrip('/')}/"
         try:
-            from extractors.browser_gate import browser_available
-        except Exception:
-            return None
-        if not browser_available():
-            log.info("4KHDHub: browser unavailable — cannot clear mediator gate")
-            return None
-
-        try:
-            from extractors.browser_gate import unlock_mediator_sync
-            return unlock_mediator_sync(mediator_url, referer="https://4khdhub.one/")
+            from extractors.browser_gate import (
+                browser_available,
+                decode_mediator_direct_sync,
+                unlock_mediator_sync,
+            )
+            direct = decode_mediator_direct_sync(mediator_url, referer=ref)
+            if direct:
+                return direct
+            if not browser_available():
+                log.info("4KHDHub: browser unavailable — cannot clear mediator gate")
+                return None
+            return unlock_mediator_sync(mediator_url, referer=ref)
         except Exception as e:
             log.warning("4KHDHub: mediator unlock error: %s", e)
             return None

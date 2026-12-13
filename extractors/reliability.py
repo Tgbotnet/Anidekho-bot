@@ -52,6 +52,9 @@ _CONN_MARKERS = (
     "all connection attempts failed",
     "name or service not known",
     "temporary failure in name resolution",
+    "failed to resolve",
+    "nameresolutionerror",
+    "nodename nor servname",
     "getaddrinfo failed",
     "no route to host",
     "network is unreachable",
@@ -85,6 +88,14 @@ def _prune(now: float | None = None) -> None:
     for k in [k for k, v in _host_bench.items() if v <= now]:
         _host_bench.pop(k, None)
         _host_dead_urls.pop(k, None)
+    for k in [k for k, v in _source_bench.items() if v <= now]:
+        _source_bench.pop(k, None)
+    for k in list(_source_failures.keys()):
+        recent = [t for t in _source_failures[k] if now - t < SOURCE_FAIL_WINDOW]
+        if recent:
+            _source_failures[k] = recent
+        else:
+            _source_failures.pop(k, None)
 
 
 # ───────────────────────────── URL failure TTL ─────────────────────────────

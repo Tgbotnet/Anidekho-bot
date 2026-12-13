@@ -931,9 +931,9 @@ async def _deadtoons_all_qualities(
                 break
 
         if not url and servers:
-            # Shortener rate-limit window (burst of solves/IP) — wait it out
+            # Shortener rate-limit window (burst of solves/IP) — brief cooldown
             # and retry the best mirrors once before falling back.
-            await asyncio.sleep(45)
+            await asyncio.sleep(15)
             for srv in servers[:3]:
                 lsid = srv.get("link_server_id")
                 if not lsid:
@@ -956,7 +956,9 @@ async def _deadtoons_all_qualities(
             # rather than hiding it from the user.
             lsid = servers[0].get("link_server_id")
             if lsid:
-                url = f"https://archive.deadtoons.sbs/unlock?link_server_id={lsid}"
+                from urllib.parse import urlparse
+                dt_host = urlparse(deadtoons._base_url).netloc or "deadtoons.sbs"
+                url = f"https://archive.{dt_host}/unlock?link_server_id={lsid}"
                 provider = f"DeadToons ({servers[0].get('name') or 'Cloud'}) · unlock page"
         if not url:
             continue

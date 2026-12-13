@@ -6,7 +6,7 @@ import logging
 import re
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import create_scraper
 from utils.anilist import is_valid_poster_url
@@ -14,10 +14,9 @@ from utils.anilist import is_valid_poster_url
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class ToonWorld4AllExtractor:
@@ -26,7 +25,7 @@ class ToonWorld4AllExtractor:
     def __init__(self):
         self._base_url = "https://toonworld4all.me"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
 
@@ -38,49 +37,21 @@ class ToonWorld4AllExtractor:
     def _sync_search(self, query: str) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import clean_search_query, parse_wordpress_articles
         domains.live_base(self, "toonworld4all")
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        search_query = clean_search_query(query)
         url = f"{self._base_url}/?s={quote_plus(search_query)}"
 
         try:
             r = s.get(url, timeout=12)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            seen = set()
-
-            for art in soup.find_all("article"):
-                a = art.find("a", href=True)
-                title_el = art.find(["h2", "h3", "h4", "h1"])
-                if not a or not title_el:
-                    continue
-                href = a["href"]
-                if href in seen or "how-to-download" in href or "anime-shows-list" in href:
-                    continue
-                seen.add(href)
-                title = title_el.get_text(strip=True)
-
-                poster = ""
-                img = art.find("img")
-                if img:
-                    p_url = img.get("src") or img.get("data-src", "")
-                    if is_valid_poster_url(p_url):
-                        poster = p_url
-
-                results.append({
-                    "title": title,
-                    "url": href,
-                    "poster": poster,
-                    "source": "ToonWorld4All",
-                })
-
-            return results
+            return parse_wordpress_articles(
+                r.text,
+                source_name="ToonWorld4All",
+                base_url=self._base_url,
+                exclude_href_parts=("how-to-download", "anime-shows-list"),
+            )
         except Exception as e:
             log.warning("ToonWorld4All search failed for '%s': %s", query, e)
             return []
@@ -93,38 +64,19 @@ class ToonWorld4AllExtractor:
     def _sync_get_recent(self, page: int = 1) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import parse_wordpress_articles
         domains.live_base(self, "toonworld4all")
         url = f"{self._base_url}/page/{page}/" if page > 1 else self._base_url
         try:
             r = s.get(url, timeout=12)
             if r.status_code != 200:
                 return []
-            soup = BeautifulSoup(r.text, "html.parser")
-            results = []
-            seen = set()
-            for art in soup.find_all("article"):
-                a = art.find("a", href=True)
-                title_el = art.find(["h2", "h3", "h4", "h1"])
-                if not a or not title_el:
-                    continue
-                href = a["href"]
-                if href in seen or "how-to-download" in href or "anime-shows-list" in href:
-                    continue
-                seen.add(href)
-                title = title_el.get_text(strip=True)
-                img = art.find("img")
-                poster = ""
-                if img:
-                    p_url = img.get("src") or img.get("data-src", "")
-                    if is_valid_poster_url(p_url):
-                        poster = p_url
-                results.append({
-                    "title": title,
-                    "url": href,
-                    "poster": poster,
-                    "source": "ToonWorld4All",
-                })
-            return results
+            return parse_wordpress_articles(
+                r.text,
+                source_name="ToonWorld4All",
+                base_url=self._base_url,
+                exclude_href_parts=("how-to-download", "anime-shows-list"),
+            )
         except Exception as e:
             log.warning("ToonWorld4All get_recent failed (page %d): %s", page, e)
             return []
@@ -156,24 +108,8 @@ class ToonWorld4AllExtractor:
             return None
 
         # V3 #5: confident title match (no single-keyword guess).
-        from utils.anime_match import is_confident_match, matches_season
-        target_post = None
-        for res in search_results:
-            t = res.get("title", "")
-            href = res.get("url", "")
-            if not is_confident_match(anime_title, t, href):
-                continue
-            if (
-                f"season {season}" in t.lower()
-                or f"season {season:02d}" in t.lower()
-                or f"s{season}" in t.lower()
-                or f"s{season:02d}" in t.lower()
-                or (season == 1 and "season" not in t.lower() and "s0" not in t.lower() and "s1" not in t.lower())
-            ):
-                if not matches_season(t, href, season):
-                    continue
-                target_post = res
-                break
+        from extractors._base import pick_confident_post
+        target_post = pick_confident_post(search_results, anime_title, season)
 
         if not target_post:
             log.info("ToonWorld4All: No verified season %d post for '%s'", season, anime_title)
@@ -199,47 +135,95 @@ class ToonWorld4AllExtractor:
             for a in content.find_all("a", href=True):
                 href = a["href"]
                 txt = a.get_text(" ", strip=True).lower()
-                for pat in ep_patterns:
-                    if pat.search(href) or pat.search(txt):
-                        resolved_url = href
-                        # Unpack archive redirect page if present
-                        if "archive.toonworld4all" in href or "redirect" in href:
-                            try:
-                                from urllib.parse import urljoin
-                                r_arch = s.get(href, headers={"Referer": post_url}, timeout=10)
-                                if r_arch.status_code == 200:
-                                    soup_arch = BeautifulSoup(r_arch.text, "html.parser")
-                                    for a_arch in soup_arch.find_all("a", href=True):
-                                        if "redirect" in a_arch["href"]:
-                                            redir_full = urljoin(href, a_arch["href"])
-                                            r_red = s.get(redir_full, headers={"Referer": href}, timeout=10)
-                                            m_props = re.search(r'window\.__PROPS__\s*=\s*(\{.*?\});', r_red.text)
-                                            if m_props:
-                                                import json
-                                                props = json.loads(m_props.group(1))
-                                                link_info = props.get("link") or {}
-                                                dom = link_info.get("domain", "")
-                                                hid = link_info.get("hidden", "")
-                                                if dom and hid:
-                                                    root_dl = dom.rstrip("/") + "/" + hid
-                                                    resolved_url = root_dl.replace("/video/", "/drive/")
-                                                    log.info("ToonWorld4All: Extracted root download URL: %s", resolved_url)
-                                                    break
-                                                elif props.get("destination"):
-                                                    resolved_url = props["destination"]
-                                                    break
-                            except Exception as arch_err:
-                                log.warning("ToonWorld4All archive unpack note: %s", arch_err)
+                if not any(pat.search(href) or pat.search(txt) for pat in ep_patterns):
+                    continue
 
-                        return {
-                            "url": resolved_url,
-                            "quality": "Unknown",
-                            "requested_quality": quality_pref,
-                            "detected_quality": "Unknown",
-                            "verified_quality": "Unknown",
-                            "source": "ToonWorld4All",
-                            "poster": target_post.get("poster"),
-                        }
+                resolved_url = href
+                detected_q = "Unknown"
+                alternates: list[str] = []
+                size_mb = None
+
+                # Unpack archive.toonworld4all episode page via window.__PROPS__
+                if "archive.toonworld4all" in href or "redirect" in href:
+                    try:
+                        import json
+                        from urllib.parse import urljoin
+                        from utils.anime_match import normalize_quality, parse_size_mb, qualities_match
+
+                        r_arch = s.get(href, headers={"Referer": post_url}, timeout=12)
+                        if r_arch.status_code == 200:
+                            m_arch_props = re.search(r"window\.__PROPS__\s*=\s*(\{.*?\});", r_arch.text)
+                            redirect_candidates: list[str] = []
+                            if m_arch_props:
+                                props_outer = json.loads(m_arch_props.group(1))
+                                inner = (props_outer.get("data") or {})
+                                if isinstance(inner.get("data"), dict):
+                                    inner = inner["data"]
+                                encodes = inner.get("encodes") or []
+                                if isinstance(encodes, list) and encodes:
+                                    # Rank encodes matching quality_pref (or closest) and preferred hosts
+                                    _host_rank = {"hubcloud": 0, "gdflix": 1, "filepress": 2, "mega": 3}
+                                    scored_encodes = []
+                                    for enc in encodes:
+                                        res_str = normalize_quality(enc.get("resolution") or "")
+                                        enc_size = parse_size_mb((enc.get("readable") or {}).get("size", ""))
+                                        q_exact = qualities_match(quality_pref, res_str, size=enc_size) if quality_pref else True
+                                        files = sorted(
+                                            [f for f in (enc.get("files") or []) if f.get("link")],
+                                            key=lambda f: _host_rank.get(str(f.get("host", "")).lower(), 9),
+                                        )
+                                        if files:
+                                            scored_encodes.append((0 if q_exact else 1, res_str, enc_size, files))
+                                    scored_encodes.sort(key=lambda x: x[0])
+                                    if scored_encodes:
+                                        _, detected_q, size_mb, best_files = scored_encodes[0]
+                                        redirect_candidates = [urljoin(r_arch.url, f["link"]) for f in best_files]
+
+                            if not redirect_candidates:
+                                soup_arch = BeautifulSoup(r_arch.text, "html.parser")
+                                redirect_candidates = [
+                                    urljoin(r_arch.url, a_arch["href"])
+                                    for a_arch in soup_arch.find_all("a", href=True)
+                                    if "redirect" in a_arch["href"]
+                                ]
+
+                            extracted_urls: list[str] = []
+                            for redir_full in redirect_candidates[:4]:
+                                try:
+                                    r_red = s.get(redir_full, headers={"Referer": r_arch.url}, timeout=10)
+                                    m_props = re.search(r"window\.__PROPS__\s*=\s*(\{.*?\});", r_red.text)
+                                    if m_props:
+                                        props = json.loads(m_props.group(1))
+                                        link_info = props.get("link") or {}
+                                        dom = link_info.get("domain", "")
+                                        hid = link_info.get("hidden", "")
+                                        if dom and hid:
+                                            root_dl = dom.rstrip("/") + "/" + hid
+                                            extracted_urls.append(root_dl.replace("/video/", "/drive/"))
+                                        elif props.get("destination"):
+                                            extracted_urls.append(props["destination"])
+                                except Exception as re_err:
+                                    log.debug("ToonWorld4All redirect step failed: %s", re_err)
+
+                            if extracted_urls:
+                                resolved_url = extracted_urls[0]
+                                alternates = extracted_urls[1:]
+                                log.info("ToonWorld4All: Extracted %d mirror(s) [%s]: %s",
+                                         len(extracted_urls), detected_q, resolved_url[:80])
+                    except Exception as arch_err:
+                        log.warning("ToonWorld4All archive unpack note: %s", arch_err)
+
+                return {
+                    "url": resolved_url,
+                    "quality": detected_q,
+                    "requested_quality": quality_pref,
+                    "detected_quality": detected_q,
+                    "verified_quality": detected_q,
+                    "size_mb": size_mb,
+                    "source": "ToonWorld4All",
+                    "poster": target_post.get("poster"),
+                    "alternates": alternates,
+                }
         except Exception as e:
             log.warning("ToonWorld4All resolve error for %s: %s", post_url, e)
 

@@ -286,6 +286,45 @@ class AnimeDekhoAPI:
 
     # ── Detail pages ──────────────────────────────────────────────
 
+    def _candidate_bases(self) -> list[str]:
+        bases: list[str] = []
+        try:
+            from extractors.domains import cached_origins
+            cached = cached_origins().get("animedekho")
+            if cached:
+                bases.append(cached.rstrip("/"))
+        except Exception:
+            pass
+        for b in (cfg.base_url, getattr(cfg, "fallback_base_url", "")):
+            b = (b or "").rstrip("/")
+            if b and b not in bases:
+                bases.append(b)
+        return bases or ["https://animedekho.tv"]
+
+    async def _fetch_with_domain_fallback_meta(self, path: str, *, no_cache: bool = False) -> tuple[str, str]:
+        """Try live domain first, fall back to alternate domain; return ``(html, base_used)``."""
+        from extractors import reliability as _rel
+        last_err: Exception | None = None
+        for base in self._candidate_bases():
+            u = f"{base}{path}"
+            if _rel.is_host_benched(u):
+                continue
+            try:
+                html = await (http_client.get_no_cache(u) if no_cache else http_client.get(u))
+                return html, base
+            except Exception as e:
+                last_err = e
+                status = getattr(getattr(e, "response", None), "status_code", 0) or getattr(e, "status", 0)
+                msg = str(e)
+                if status == 404 or "404" in msg:
+                    # Page does not exist on the live site — fallback domains won't help.
+                    raise
+                is_403 = status == 403 or "403" in msg or "forbidden" in msg.lower()
+                log.warning("AnimeDekho fetch %s for %s (%s), trying next domain...",
+                            "403 Forbidden" if is_403 else "failed", u, e)
+                continue
+        raise last_err or RuntimeError(f"AnimeDekho fetch failed for {path}")
+
     async def _fetch_with_domain_fallback(self, path: str) -> str:
         """V2 #7-#10 + V3 #9: try live .tv domain first, fall back to legacy .app.
 
@@ -293,25 +332,8 @@ class AnimeDekhoAPI:
         multi-source fallback instead of showing a bare 403. A 403 is never
         treated as success — it is logged distinctly with full diagnostics.
         """
-        urls = [f"{cfg.base_url}{path}"]
-        fallback_base = getattr(cfg, "fallback_base_url", "")
-        if fallback_base and fallback_base != cfg.base_url:
-            urls.append(f"{fallback_base}{path}")
-        last_err: Exception | None = None
-        for u in urls:
-            try:
-                return await http_client.get(u)
-            except Exception as e:
-                last_err = e
-                msg = str(e)
-                is_403 = "403" in msg or "forbidden" in msg.lower()
-                # V3 #9: exact failure diagnostics — 403 must surface, never
-                # silently succeed. Direct sources remain first; this raise
-                # lets the caller fall back to MultiSource/AnimeDrive/ToonFlix.
-                log.warning("AnimeDekho fetch %s for %s (%s), trying next domain...",
-                            "403 Forbidden" if is_403 else "failed", u, e)
-                continue
-        raise last_err or RuntimeError(f"AnimeDekho fetch failed for {path}")
+        html, _ = await self._fetch_with_domain_fallback_meta(path)
+        return html
 
     async def get_series(self, slug: str) -> Series:
         url_path = f"{cfg.series_path}/{slug}/"
@@ -392,12 +414,13 @@ class AnimeDekhoAPI:
 
     async def get_episode(self, ep_slug: str) -> Episode:
         url_path = f"{cfg.episode_path}/{ep_slug}/"
-        url = f"{cfg.base_url}{url_path}"
+        base_used = cfg.base_url.rstrip("/")
         try:
             html = await self._fetch_with_domain_fallback(url_path)
         except Exception as e:
             log.warning("get_episode fetch failed for '%s' (%s)", ep_slug, e)
             raise
+        url = f"{base_used}{url_path}"
 
         # The site requires visiting a verification shortlink before
         # server data is shown. Extract and visit it, then re-fetch.
@@ -629,16 +652,16 @@ class AnimeDekhoAPI:
                     iframe_src = await detect_and_bypass(iframe_src)
                 server.player_url = iframe_src
             else:
-                # Step 4: Check for shortener links in the page body
-                # (some pages don't use iframes but have direct links)
-                link_match = re.search(
+                # Step 4: Check for shortener links in the page body (scan all anchors)
+                for href_cand in re.findall(
                     r'href\s*=\s*["\']?(https?://[^\s"\'<>]+)["\']?',
                     html,
-                )
-                if link_match and is_shortener(link_match.group(1)):
-                    bypassed = await detect_and_bypass(link_match.group(1))
-                    if bypassed:
-                        server.player_url = bypassed
+                ):
+                    if is_shortener(href_cand):
+                        bypassed = await detect_and_bypass(href_cand)
+                        if bypassed:
+                            server.player_url = bypassed
+                            break
 
             # Step 5: Also scan for direct video URLs in case the page
             # already contains the stream without needing a player
@@ -719,9 +742,19 @@ class AnimeDekhoAPI:
             url = f"{cfg.base_url}/category/{cat_slug}/page/{page}/"
         html = await http_client.get(url, ttl=settings.cache.listing_ttl)
         # Category pages can have both series and movies
-        result = parse_listing_page(html, RE_SERIES_URL, "series")
-        result.current_page = page
-        return result
+        series_res = parse_listing_page(html, RE_SERIES_URL, "series")
+        movie_res = parse_listing_page(html, RE_MOVIE_URL, "movie")
+        seen_slugs = {it.slug for it in series_res.items}
+        merged = list(series_res.items)
+        for mv in movie_res.items:
+            if mv.slug not in seen_slugs:
+                seen_slugs.add(mv.slug)
+                merged.append(mv)
+        return PaginatedResult(
+            items=merged,
+            current_page=page,
+            max_page=max(series_res.max_page, movie_res.max_page, 1),
+        )
 
 
 # Singleton

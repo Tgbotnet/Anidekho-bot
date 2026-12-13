@@ -171,35 +171,49 @@ async def cmd_bots(client: Client, message: Message):
     bots = await child_bot_manager.get_all_bots()
     main_me = await client.get_me()
 
-    text = f"👑 <b>Main Controller Bot:</b> @{main_me.username}\n\n"
+    from bot.emojis import BULLET, DOT, LINE
+    from bot.ui import TelegramScreen, reply_screen
+    from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+    lines = [
+        f"🤖  <b>W O R K E R   B O T S</b>\n{LINE}\n",
+        f"{BULLET} <b>Main Bot:</b> @{htmlmod.escape(main_me.username or 'bot')}\n",
+    ]
+    rich_items = []
     if not bots:
-        text += (
-            "🤖 <b>No Child Worker Bots Connected.</b>\n\n"
-            "All download requests and links are handled directly by the Main Bot.\n\n"
-            "To add worker bots for load balancing:\n"
-            "<code>/addbot &lt;token&gt; 480p</code>\n"
-            "<code>/addbot &lt;token&gt; 720p</code>\n"
-            "<code>/addbot &lt;token&gt; 1080p</code>\n"
-            "<code>/addbot &lt;token&gt; 4K</code>"
+        lines.append(
+            "<i>No child worker bots connected — Main Bot handles all requests.</i>\n\n"
+            "<code>/addbot &lt;token&gt; 480p|720p|1080p|4K|all</code>"
         )
-        await message.reply_text(text, parse_mode=enums.ParseMode.HTML)
-        return
+    else:
+        for i, b in enumerate(bots, 1):
+            status_icon = "🟢 Online" if b.get("is_online") else "🔴 Offline"
+            served = b.get("files_served", 0)
+            q = b.get("quality", "all").upper()
+            uname = htmlmod.escape(str(b.get("username", "Unknown")))
+            lines.append(
+                f"<b>{i}. @{uname}</b> {DOT} <code>{q}</code> {DOT} {status_icon} {DOT} {served} files\n"
+                f"   ID: <code>{b.get('bot_id')}</code>"
+            )
+            rich_items.append(f"<li>{status_icon} <b>@{uname}</b> — <code>{q}</code> ({served} delivered)</li>")
 
-    text += f"🤖 <b>Child Worker Bots ({len(bots)}):</b>\n\n"
-    for i, b in enumerate(bots, 1):
-        status_icon = "🟢 Online" if b.get("is_online") else "🔴 Offline"
-        served = b.get("files_served", 0)
-        q = b.get("quality", "all").upper()
-        text += (
-            f"<b>{i}. @{b.get('username', 'Unknown')}</b>\n"
-            f"   • <b>ID:</b> <code>{b.get('bot_id')}</code>\n"
-            f"   • <b>Target Quality:</b> <code>{q}</code>\n"
-            f"   • <b>Status:</b> {status_icon}\n"
-            f"   • <b>Files Delivered:</b> {served}\n\n"
-        )
-
-    text += "<i>Commands: /addbot, /delbot, /setbotquality, /refreshalbums</i>"
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML)
+    rich = (
+        "<h1>🤖 Worker Bots</h1>"
+        f"<p><b>Main Controller:</b> @{htmlmod.escape(main_me.username or 'bot')}</p>"
+        + (f"<ul>{''.join(rich_items)}</ul>" if rich_items else "<p>No child worker bots connected yet.</p>")
+        + "<footer>Manage worker tiers or connect a new bot token below.</footer>"
+    )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("➕ Connect Bot", callback_data="conn:prompt:addbot"),
+            InlineKeyboardButton("⚙ Manage Workers", callback_data="conn:bots"),
+        ],
+        [
+            InlineKeyboardButton("🔄 Refresh Albums", callback_data="conn:refresh_albums"),
+            InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
+        ],
+    ])
+    await reply_screen(message, TelegramScreen("\n".join(lines), rich), reply_markup=markup)
 
 
 @require_owner
@@ -241,6 +255,45 @@ async def cmd_refreshalbums(client: Client, message: Message):
         await status_msg.edit_text(f"❌ Failed to refresh channel albums: {e}")
 
 
+def _build_source_picker_screen(current: str):
+    from bot.source_config import SOURCE_CATALOG
+    from bot.emojis import BULLET, LINE
+    from bot.ui import TelegramScreen
+    from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+    lines = [
+        f"🎬  <b>D E F A U L T   S O U R C E</b>\n{LINE}\n",
+        f"Active lead: <b>{htmlmod.escape(current)}</b>\n",
+    ]
+    rich_items = []
+    buttons = []
+    row = []
+    for name, desc in SOURCE_CATALOG:
+        is_cur = name == current
+        mark = "  ★ <b>DEFAULT</b>" if is_cur else ""
+        lines.append(f"{BULLET} <code>{htmlmod.escape(name)}</code> — {htmlmod.escape(desc)}{mark}")
+        rich_items.append(f"<li><b>{htmlmod.escape(name)}</b>{' ★' if is_cur else ''} — {htmlmod.escape(desc)}</li>")
+        row.append(InlineKeyboardButton(f"{'● ' if is_cur else ''}{name}", callback_data=f"src:set:{name}"))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    lines.append("\n<i>Tap a source button below or run <code>/source &lt;name&gt;</code>.</i>")
+    buttons.append([
+        InlineKeyboardButton("🌐 Probe All 10 Sources", callback_data="conn:probe_sources"),
+        InlineKeyboardButton("🔌 /connect Hub", callback_data="conn:home"),
+    ])
+    buttons.append([InlineKeyboardButton("❌ Close", callback_data="settings_action:close")])
+    rich = (
+        "<h1>🎬 Default Source</h1>"
+        f"<p>Active lead: <b>{htmlmod.escape(current)}</b></p>"
+        f"<ul>{''.join(rich_items)}</ul>"
+        "<footer>Tap a source button to switch immediately (no restart).</footer>"
+    )
+    return TelegramScreen("\n".join(lines), rich), InlineKeyboardMarkup(buttons)
+
+
 @require_owner
 async def cmd_source(client: Client, message: Message):
     """Show or change the default download source (runtime, no restart)."""
@@ -250,26 +303,14 @@ async def cmd_source(client: Client, message: Message):
         set_default_source,
         normalize_source,
     )
+    from bot.ui import reply_screen
+
     args = _parse_args(message)
     current = await get_default_source()
 
     if not args:
-        lines = [
-            "🎬 <b>Default Search & Download Source</b>",
-            f"Current: <b>{htmlmod.escape(current)}</b>",
-            "",
-            "<b>Available sources:</b>",
-        ]
-        for name, desc in SOURCE_CATALOG:
-            mark = "  ⬅ <b>DEFAULT</b>" if name == current else ""
-            lines.append(f"• <code>{htmlmod.escape(name)}</code> — {desc}{mark}")
-        lines += [
-            "",
-            "Usage: <code>/source &lt;name&gt;</code>",
-            "The default source is searched and downloaded <b>first</b>;",
-            "all other sources stay as automatic fallback. Changes apply instantly.",
-        ]
-        await message.reply_text("\n".join(lines), parse_mode=enums.ParseMode.HTML)
+        screen, markup = _build_source_picker_screen(current)
+        await reply_screen(message, screen, reply_markup=markup)
         return
 
     requested = " ".join(args)
@@ -301,6 +342,29 @@ async def cmd_source(client: Client, message: Message):
         "every other source remains as fallback. No restart needed.",
         parse_mode=enums.ParseMode.HTML,
     )
+
+
+async def source_callback(client: Client, query):
+    """Handle interactive /source button clicks (src:set:<name>)."""
+    from bot.auth import is_owner
+    from bot.source_config import set_default_source
+    from bot.ui import edit_screen
+
+    user = query.from_user
+    if not user or not is_owner(user.id):
+        await query.answer("⛔ Owner only.", show_alert=True)
+        return
+    data = query.data or ""
+    if data.startswith("src:set:"):
+        chosen_name = data.split(":", 2)[2]
+        try:
+            new = await set_default_source(chosen_name)
+        except Exception as e:
+            await query.answer(f"Failed: {e}", show_alert=True)
+            return
+        screen, markup = _build_source_picker_screen(new)
+        await edit_screen(query.message, screen, reply_markup=markup)
+        await query.answer(f"Default source → {new}")
 
 
 @require_owner
@@ -657,36 +721,53 @@ async def cmd_userbot(client: Client, message: Message):
         status_text = "🔴 <b>Disconnected</b>"
         user_info = "<i>Run /login to connect a userbot session.</i>\n"
 
+    from bot.emojis import BULLET, LINE
+    from bot.ui import TelegramScreen, reply_screen
+    from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
     msg = (
-        f"🤖 <b>Userbot Status</b>\n"
-        f"⟐━━━━━━━━━━━━━━━━━⟐\n"
+        f"👤  <b>U S E R B O T   S T A T U S</b>\n"
+        f"{LINE}\n"
         f"⚡ <b>State:</b> {status_text}\n"
         f"{user_info}"
-        f"📁 <b>Mapped Channels:</b> {channel_count}\n"
-        f"⚙️ <b>Auto Channel Creation:</b> {'✅ Enabled' if auto_chan else '❌ Disabled'}\n"
-        f"🖼️ <b>Album Mode:</b> <code>{album_mode}</code>\n"
-        f"⟐━━━━━━━━━━━━━━━━━⟐\n"
-        f"<b>Commands:</b>\n"
-        f"• /login - Connect userbot\n"
-        f"• /logout - Disconnect userbot\n"
-        f"• /autochannel &lt;on|off&gt; - Toggle auto channel creation\n"
-        f"• /albummode &lt;channel|both|direct&gt; - Set poster album mode\n"
-        f"• /channels - List mapped channels\n"
-        f"• /createchannel &lt;slug&gt; - Create channel for series\n"
-        f"• /mapchannel &lt;slug&gt; &lt;channel_id&gt; [link] - Map channel"
+        f"{BULLET} <b>Mapped Channels:</b> {channel_count}\n"
+        f"{BULLET} <b>Auto Channel Creation:</b> {'✅ Enabled' if auto_chan else '❌ Disabled'}\n"
+        f"{BULLET} <b>Album Mode:</b> <code>{album_mode}</code>\n"
+        f"{LINE}\n"
+        f"<i>Use /login, /logout, /autochannel, /albummode, /channels, /createchannel, /mapchannel</i>"
     )
-    await message.reply_text(msg, parse_mode=enums.ParseMode.HTML)
+    rich = (
+        "<h1>👤 Userbot Status</h1>"
+        f"<p><b>State:</b> {status_text}</p>"
+        f"<ul><li><b>Mapped Channels:</b> {channel_count}</li>"
+        f"<li><b>Auto-Channel:</b> {'Enabled' if auto_chan else 'Disabled'}</li>"
+        f"<li><b>Album Mode:</b> <code>{album_mode}</code></li></ul>"
+    )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔌 Manage Userbot", callback_data="conn:userbot"),
+            InlineKeyboardButton("📋 Mapped Channels", callback_data="conn:mapped:1"),
+        ],
+        [InlineKeyboardButton("❌ Close", callback_data="settings_action:close")],
+    ])
+    await reply_screen(message, TelegramScreen(msg, rich), reply_markup=markup)
 
 
 @require_owner
 async def cmd_cancel(client: Client, message: Message):
-    """Cancel active userbot login wizard."""
+    """Cancel active userbot login wizard or /connect prompt."""
     from bot.userbot import userbot_manager
+    from bot.handlers.connect import cancel_connect_input
+    cancelled = False
     if userbot_manager and userbot_manager.is_in_login(message.from_user.id):
         await userbot_manager.cancel_login(message.from_user.id)
-        await message.reply_text("❌ Login cancelled.")
+        cancelled = True
+    if cancel_connect_input(message.from_user.id):
+        cancelled = True
+    if cancelled:
+        await message.reply_text("❌ Active setup cancelled.")
     else:
-        await message.reply_text("ℹ️ No active login wizard.")
+        await message.reply_text("ℹ️ No active setup wizard.")
 
 
 @require_owner
@@ -1431,20 +1512,40 @@ async def cmd_linkgate(client: Client, message: Message):
         return
 
     # Status view.
+    from bot.emojis import BULLET, LINE
+    from bot.ui import TelegramScreen, reply_screen
+    from bot.telegram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
     chan = await lg.get_gate_channel()
     mode = await lg.get_gate_mode()
     text = (
-        "🔒 <b>Link Gate (issue #33)</b>\n\n"
-        f"• <b>State:</b> <code>{'ON' if chan else 'OFF'}</code>\n"
-        f"• <b>Channel:</b> <code>{htmlmod.escape(str(chan)) if chan else '—'}</code>\n"
-        f"• <b>Mode:</b> <code>{mode}</code>\n\n"
+        f"🔒  <b>L I N K   G A T E</b>\n{LINE}\n\n"
+        f"{BULLET} <b>State:</b> <code>{'ON' if chan else 'OFF'}</code>\n"
+        f"{BULLET} <b>Channel:</b> <code>{htmlmod.escape(str(chan)) if chan else '—'}</code>\n"
+        f"{BULLET} <b>Mode:</b> <code>{mode}</code>\n\n"
         "<b>Commands:</b>\n"
-        "• <code>/linkgate &lt;channel_id_or_@user&gt; [mode]</code> — enable\n"
-        f"• Modes: {', '.join(f'<code>{m}</code>' for m in lg.MODES)}\n"
-        "• <code>/linkgate off</code> — disable (show quality buttons directly)\n"
-        "• <code>/refreshalbums</code> — re-render existing channel posts"
+        f"{BULLET} <code>/linkgate &lt;channel_id_or_@user&gt; [mode]</code> — enable\n"
+        f"{BULLET} Modes: {', '.join(f'<code>{m}</code>' for m in lg.MODES)}\n"
+        f"{BULLET} <code>/linkgate off</code> — disable\n"
+        f"{BULLET} <code>/refreshalbums</code> — re-render existing channel posts"
     )
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML)
+    rich = (
+        "<h1>🔒 Link Gate</h1>"
+        f"<ul><li><b>State:</b> {'ON' if chan else 'OFF'}</li>"
+        f"<li><b>Channel:</b> <code>{htmlmod.escape(str(chan)) if chan else '—'}</code></li>"
+        f"<li><b>Mode:</b> <code>{mode}</code></li></ul>"
+    )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🚪 Set Gate Channel", callback_data="conn:prompt:linkgate"),
+            InlineKeyboardButton(f"🔁 Cycle Mode ({mode})", callback_data="conn:cycle_linkgate"),
+        ],
+        [
+            InlineKeyboardButton("🔄 Refresh Albums", callback_data="conn:refresh_albums"),
+            InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
+        ],
+    ])
+    await reply_screen(message, TelegramScreen(text, rich), reply_markup=markup)
 
 
 # ── END OF SEASON sticker (issue #33, optional) ─────────────────────────────

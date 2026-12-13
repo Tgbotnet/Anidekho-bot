@@ -17,10 +17,13 @@ Addresses Issue #8 (Point 1: Command overload & Visual Settings Panel).
 
 from __future__ import annotations
 
+import html as htmlmod
 import logging
 from bot.telegram import Client, enums
 from bot.telegram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from bot.auth import is_owner, require_owner
+from bot.emojis import BULLET, DOT, LINE
+from bot.ui import TelegramScreen, edit_screen, reply_screen
 
 log = logging.getLogger(__name__)
 
@@ -29,8 +32,14 @@ log = logging.getLogger(__name__)
 
 
 COMMANDS_MENU_TEXT = (
-    "📖 <b>AnimeDekho Bot — Commands Navigator</b>\n\n"
+    f"📖  <b>C O M M A N D   N A V I G A T O R</b>\n"
+    f"{LINE}\n\n"
     "Explore and manage all bot commands by selecting a category below:"
+)
+COMMANDS_MENU_RICH = (
+    "<h1>📖 Command Navigator</h1>"
+    "<p>Explore all user, channel, and owner commands by category.</p>"
+    "<footer>Tap a category below or jump straight to /connect or /settings.</footer>"
 )
 
 COMMAND_CATEGORIES = {
@@ -46,6 +55,7 @@ COMMAND_CATEGORIES = {
     ),
     "cmd_cat:owner": (
         "👑 <b>Owner & Management Commands:</b>\n\n"
+        "• <code>/connect</code> — Unified hub (channels, bots, userbot, APIs)\n"
         "• <code>/stats</code> — Real-time VPS performance & network speed card\n"
         "• <code>/health</code> — Full system health check & diagnostics\n"
         "• <code>/users</code> — Total registered users & bot statistics\n"
@@ -114,7 +124,10 @@ def _build_commands_main_markup() -> InlineKeyboardMarkup:
             InlineKeyboardButton("⚡ Automation & AI", callback_data="cmd_cat:features"),
         ],
         [
-            InlineKeyboardButton("⚙️ Open /settings Dashboard", callback_data="open_settings"),
+            InlineKeyboardButton("🔌 /connect Hub", callback_data="conn:home"),
+            InlineKeyboardButton("⚙️ /settings", callback_data="open_settings"),
+        ],
+        [
             InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
         ]
     ])
@@ -122,9 +135,9 @@ def _build_commands_main_markup() -> InlineKeyboardMarkup:
 
 async def cmd_commands(client: Client, message: Message):
     """Display categorized /commands interactive navigator."""
-    await message.reply_text(
-        COMMANDS_MENU_TEXT,
-        parse_mode=enums.ParseMode.HTML,
+    await reply_screen(
+        message,
+        TelegramScreen(COMMANDS_MENU_TEXT, COMMANDS_MENU_RICH),
         reply_markup=_build_commands_main_markup(),
     )
 
@@ -134,9 +147,9 @@ async def commands_callback(client: Client, query: CallbackQuery):
     data = query.data
 
     if data == "cmd_cat:home":
-        await query.message.edit_text(
-            COMMANDS_MENU_TEXT,
-            parse_mode=enums.ParseMode.HTML,
+        await edit_screen(
+            query.message,
+            TelegramScreen(COMMANDS_MENU_TEXT, COMMANDS_MENU_RICH),
             reply_markup=_build_commands_main_markup(),
         )
         await query.answer()
@@ -144,11 +157,12 @@ async def commands_callback(client: Client, query: CallbackQuery):
 
     if data in COMMAND_CATEGORIES:
         text = COMMAND_CATEGORIES[data]
+        rich = f"<h1>📖 Commands</h1><blockquote>{text}</blockquote>"
         markup = InlineKeyboardMarkup([
             [InlineKeyboardButton("◀ Back to Categories", callback_data="cmd_cat:home")],
             [InlineKeyboardButton("❌ Close", callback_data="settings_action:close")],
         ])
-        await query.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(query.message, TelegramScreen(text, rich), reply_markup=markup)
         await query.answer()
         return
 
@@ -159,8 +173,8 @@ async def commands_callback(client: Client, query: CallbackQuery):
         if not user or not is_owner(user.id):
             await query.answer("⛔ Settings panel is for Owner/Admins only.", show_alert=True)
             return
-        settings_text, markup = await _render_settings_panel(db)
-        await query.message.edit_text(settings_text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        screen, markup = await _render_settings_screen(db)
+        await edit_screen(query.message, screen, reply_markup=markup)
         await query.answer()
         return
 
@@ -168,20 +182,13 @@ async def commands_callback(client: Client, query: CallbackQuery):
 # ── Interactive /settings Control Panel ───────────────────────────────
 
 
-async def _render_settings_panel(db) -> tuple[str, InlineKeyboardMarkup]:
-    """Fetch current state from DB and render interactive dashboard."""
+async def _render_settings_screen(db) -> tuple[TelegramScreen, InlineKeyboardMarkup]:
+    """Fetch current state from DB and render interactive dark-cinematic dashboard."""
     fsub_mod = await db.get_fsub_mod() if db else True
-    dlt_time = await db.get_dlt_time() if db else 600
-    start_style = await db.get_start_style() if db else "modern"
-    sched_style = await db.get_sched_style() if db else "modern"
-    ep_style = await db.get_ep_style() if db else "modern"
-    post_style = await db.get_post_style() if db else "modern"
     auto_thumb = await db.get_auto_thumb() if db else True
     auto_sched = await db.get_auto_schedule_post() if db else False
     auto_search = await db.get_auto_search() if db else True
     custom_emoji = await db.get_enable_custom_emoji() if db else False
-    thumb_template = await db.get_thumb_template() if db else "streaming"
-    random_thumb = await db.get_random_thumb_template() if db else False
     upload_mode = await db.get_upload_mode() if db else "video"
 
     from config.settings import settings
@@ -189,53 +196,41 @@ async def _render_settings_panel(db) -> tuple[str, InlineKeyboardMarkup]:
     from bot.source_config import get_default_source
     default_src = await get_default_source()
 
-    # Formatting helper badges
     def _badge(val: bool) -> str:
         return "ON ✅" if val else "OFF ❌"
-
-    def _style_badge(style: str) -> str:
-        return "Modern 🎨" if style == "modern" else "Classic 📜"
 
     def _mode_badge(mode: str) -> str:
         return "Video 🎬" if mode == "video" else "Document 📄"
 
-    def _template_badge(tmpl: str, rand: bool) -> str:
-        # Every legacy template name resolves to the cinematic hero card, so
-        # old stored values report the same badge.
-        del rand
-        return "Cinema Hero 🎬"
-
-    def _dlt_badge(sec: int) -> str:
-        if sec <= 0:
-            return "Disabled ❌"
-        if sec == 300:
-            return "5m ⏳"
-        if sec == 600:
-            return "10m ⏳"
-        if sec == 1800:
-            return "30m ⏳"
-        if sec == 3600:
-            return "1h ⏳"
-        return f"{sec}s ⏳"
-
     text = (
-        "⚙️ <b>AnimeDekho Bot — Settings & Control Panel</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Click the buttons below to toggle features and customize UI styles in real-time.\n\n"
-        f"• 🎬 <b>Default Source:</b> <code>{default_src}</code> (Search & DL Lead)\n"
-        f"• 📁 <b>Upload Mode:</b> <code>{_mode_badge(upload_mode)}</code> (Video / Document)\n"
-        f"• 🔒 <b>FSub Timer Link:</b> <code>{_badge(fsub_mod)}</code> (2m Expire)\n"
-        f"• ⭐ <b>Custom Emoji:</b> <code>{_badge(custom_emoji)}</code> (Premium Emojis)\n"
-        f"• 🖼️ <b>Thumb Style:</b> <code>{_template_badge(thumb_template, random_thumb)}</code>\n"
-        f"• 🎨 <b>Start Menu UI:</b> <code>{_style_badge(start_style)}</code>\n"
-        f"• 📅 <b>Schedule UI:</b> <code>{_style_badge(sched_style)}</code>\n"
-        f"• 📺 <b>Episode Post:</b> <code>{_style_badge(ep_style)}</code>\n"
-        f"• 🖼️ <b>Channel Card:</b> <code>{_style_badge(post_style)}</code>\n"
-        f"• 🖼️ <b>Auto Thumbnail:</b> <code>{_badge(auto_thumb)}</code> (1280x720 HD)\n"
-        f"• ⏰ <b>12 AM Schedule:</b> <code>{_badge(auto_sched)}</code> (Main Channel)\n"
-        f"• 🔍 <b>Auto Chat Search:</b> <code>{_badge(auto_search)}</code> (Name Trigger)\n"
-        f"• 🤖 <b>AI Assistant:</b> <code>{_badge(ai_enabled)}</code>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        f"⚙️  <b>S E T T I N G S   P A N E L</b>\n"
+        f"{LINE}\n"
+        "Tap any button below to toggle live behavior:\n\n"
+        f"{BULLET} 🎬 <b>Default Source:</b> <code>{htmlmod.escape(default_src)}</code>\n"
+        f"{BULLET} 📁 <b>Upload Mode:</b> <code>{_mode_badge(upload_mode)}</code>\n"
+        f"{BULLET} 🔒 <b>FSub Timer Link:</b> <code>{_badge(fsub_mod)}</code> (2m Expire)\n"
+        f"{BULLET} ⭐ <b>Custom Emoji:</b> <code>{_badge(custom_emoji)}</code>\n"
+        f"{BULLET} 🖼️ <b>Auto Thumbnail:</b> <code>{_badge(auto_thumb)}</code> (Cinema Hero 1280×720)\n"
+        f"{BULLET} ⏰ <b>12 AM Schedule:</b> <code>{_badge(auto_sched)}</code>\n"
+        f"{BULLET} 🔍 <b>Auto Chat Search:</b> <code>{_badge(auto_search)}</code>\n"
+        f"{BULLET} 🤖 <b>AI Assistant:</b> <code>{_badge(ai_enabled)}</code>\n"
+        f"{LINE}"
+    )
+
+    rich = (
+        "<h1>⚙️ Settings Panel</h1>"
+        "<p>Live bot controls — changes take effect immediately.</p>"
+        "<ul>"
+        f"<li><b>Default Source:</b> <code>{htmlmod.escape(default_src)}</code></li>"
+        f"<li><b>Upload Mode:</b> <code>{_mode_badge(upload_mode)}</code></li>"
+        f"<li><b>FSub Timer Link:</b> {_badge(fsub_mod)}</li>"
+        f"<li><b>Custom Emoji:</b> {_badge(custom_emoji)}</li>"
+        f"<li><b>Auto Thumbnail:</b> {_badge(auto_thumb)} (Cinema Hero)</li>"
+        f"<li><b>12 AM Schedule:</b> {_badge(auto_sched)}</li>"
+        f"<li><b>Auto Chat Search:</b> {_badge(auto_search)}</li>"
+        f"<li><b>AI Assistant:</b> {_badge(ai_enabled)}</li>"
+        "</ul>"
+        "<footer>Use /connect to manage channels, worker bots, userbot, and APIs.</footer>"
     )
 
     markup = InlineKeyboardMarkup([
@@ -244,39 +239,35 @@ async def _render_settings_panel(db) -> tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton(f"📁 Mode: {_mode_badge(upload_mode)}", callback_data="set_toggle:upload_mode"),
         ],
         [
+            InlineKeyboardButton(f"🔒 FSub Timer: {_badge(fsub_mod)}", callback_data="set_toggle:fsub_mod"),
             InlineKeyboardButton(f"⭐ Custom Emoji: {_badge(custom_emoji)}", callback_data="set_toggle:custom_emoji"),
-            InlineKeyboardButton(f"🖼️ Style: {_template_badge(thumb_template, random_thumb)}", callback_data="set_toggle:thumb_template"),
         ],
         [
-            InlineKeyboardButton(f"🎲 Random Thumb: {_badge(random_thumb)}", callback_data="set_toggle:random_thumb"),
             InlineKeyboardButton(f"🖼️ AutoThumb: {_badge(auto_thumb)}", callback_data="set_toggle:auto_thumb"),
-        ],
-        [
-            InlineKeyboardButton(f"🔒 FSub: {_badge(fsub_mod)}", callback_data="set_toggle:fsub_mod"),
-        ],
-        [
-            InlineKeyboardButton(f"🎨 Start: {_style_badge(start_style)}", callback_data="set_toggle:start_style"),
-            InlineKeyboardButton(f"📅 Sched: {_style_badge(sched_style)}", callback_data="set_toggle:sched_style"),
-        ],
-        [
-            InlineKeyboardButton(f"📺 Ep: {_style_badge(ep_style)}", callback_data="set_toggle:ep_style"),
-            InlineKeyboardButton(f"🖼️ Post: {_style_badge(post_style)}", callback_data="set_toggle:post_style"),
-        ],
-        [
             InlineKeyboardButton(f"🔍 AutoSearch: {_badge(auto_search)}", callback_data="set_toggle:auto_search"),
+        ],
+        [
             InlineKeyboardButton(f"⏰ 12 AM Post: {_badge(auto_sched)}", callback_data="set_toggle:auto_sched"),
-        ],
-        [
             InlineKeyboardButton(f"🤖 AI Agent: {_badge(ai_enabled)}", callback_data="set_toggle:ai_enabled"),
-            InlineKeyboardButton("🔄 Refresh", callback_data="set_toggle:refresh"),
         ],
         [
-            InlineKeyboardButton("❌ Close Panel", callback_data="settings_action:close"),
-            InlineKeyboardButton("📖 Open /commands Guide", callback_data="cmd_cat:home"),
+            InlineKeyboardButton("🔌 /connect Hub", callback_data="conn:home"),
+            InlineKeyboardButton("🎬 Pick Source", callback_data="conn:sources:1"),
+        ],
+        [
+            InlineKeyboardButton("🔄 Refresh", callback_data="set_toggle:refresh"),
+            InlineKeyboardButton("📖 /commands", callback_data="cmd_cat:home"),
+            InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
         ],
     ])
 
-    return text, markup
+    return TelegramScreen(text, rich), markup
+
+
+async def _render_settings_panel(db) -> tuple[str, InlineKeyboardMarkup]:
+    """Compatibility wrapper returning (html_text, markup)."""
+    screen, markup = await _render_settings_screen(db)
+    return screen.text, markup
 
 
 @require_owner
@@ -287,8 +278,8 @@ async def cmd_settings(client: Client, message: Message):
         await message.reply_text("⚠️ Database is not connected.")
         return
 
-    text, markup = await _render_settings_panel(db)
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    screen, markup = await _render_settings_screen(db)
+    await reply_screen(message, screen, reply_markup=markup)
 
 
 async def settings_callback(client: Client, query: CallbackQuery):
@@ -429,9 +420,9 @@ async def settings_callback(client: Client, query: CallbackQuery):
         alert_msg = f"Default Source: {next_src} (Searches & downloads prioritize this source)"
 
     # Render updated UI
-    text, markup = await _render_settings_panel(db)
+    screen, markup = await _render_settings_screen(db)
     try:
-        await query.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(query.message, screen, reply_markup=markup)
     except Exception as ee:
         log.debug("Edit message in settings callback: %s", ee)
 

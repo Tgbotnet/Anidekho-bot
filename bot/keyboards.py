@@ -43,6 +43,9 @@ def main_menu(invite_link: str | None = None) -> InlineKeyboardMarkup:
             InlineKeyboardButton("▸ Sources", callback_data="bs:menu"),
             InlineKeyboardButton("▸ Genres", callback_data="m:genres"),
         ],
+        [
+            InlineKeyboardButton("📅 Schedule", callback_data="sch:today:1"),
+        ],
     ]
     if invite_link:
         buttons.append([InlineKeyboardButton("📡  Join Channel", url=invite_link)])
@@ -67,20 +70,27 @@ _SOURCE_BADGES = {
 }
 
 
-def browse_source_menu(sources: list[str] | list[tuple[str, str, str]]) -> InlineKeyboardMarkup:
+def browse_source_menu(
+    sources: list[str] | list[tuple[str, str, str]],
+    default_source: str | None = None,
+) -> InlineKeyboardMarkup:
     buttons = []
     row = []
     for item in sources:
         name = item[0] if isinstance(item, (tuple, list)) else item
         emoji = item[2] if isinstance(item, (tuple, list)) and len(item) > 2 else _SOURCE_BADGES.get(name, "🎬")
+        star = " ★" if default_source and name.lower() == default_source.lower() else ""
         cb = _safe_cb(f"bs:{name}:1")
-        row.append(InlineKeyboardButton(f"{emoji} {name}", callback_data=cb))
+        row.append(InlineKeyboardButton(f"{emoji} {name}{star}", callback_data=cb))
         if len(row) == 2:
             buttons.append(row)
             row = []
     if row:
         buttons.append(row)
-    buttons.append([_menu_btn()])
+    buttons.append([
+        InlineKeyboardButton("▸ Recent", callback_data="rp:1"),
+        _menu_btn(),
+    ])
     return InlineKeyboardMarkup(buttons)
 
 

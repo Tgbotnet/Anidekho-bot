@@ -7,7 +7,7 @@ import re
 import time
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import create_scraper
 from utils.anilist import is_valid_poster_url
@@ -17,10 +17,9 @@ from extractors.shortener import is_shortener, detect_and_bypass, is_valid_media
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    from extractors._base import get_shared_scraper
+    return get_shared_scraper()
 
 
 class ToonAnimeExtractor:
@@ -42,7 +41,7 @@ class ToonAnimeExtractor:
         self._base_url = self._base_urls[0]
         self._mirror_dead: dict[str, float] = {}
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
     def _mark_mirror_dead(self, base: str) -> None:
@@ -79,12 +78,10 @@ class ToonAnimeExtractor:
         return False
 
     def _sync_search(self, query: str) -> list[dict]:
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        from extractors import domains
+        from extractors._base import clean_search_query
+        self._base_urls = list(domains.KNOWN_ALTERNATES.get("toonanime", self._base_urls))
+        search_query = clean_search_query(query)
 
         queries_to_try = [search_query]
         if ":" in search_query:
@@ -175,6 +172,52 @@ class ToonAnimeExtractor:
                     self._base_url = base
                     return results
 
+        return []
+
+    async def get_recent(self, page: int = 1) -> list[dict]:
+        """Fetch recently released anime from ToonAnime if any mirror is live."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_get_recent, page)
+
+    def _sync_get_recent(self, page: int = 1) -> list[dict]:
+        from extractors import domains
+        from extractors._base import extract_poster_url
+        self._base_urls = list(domains.KNOWN_ALTERNATES.get("toonanime", self._base_urls))
+        now = time.time()
+        live = [b for b in self._base_urls if self._mirror_dead.get(b, 0.0) <= now]
+        if not live:
+            return []
+        s = _get_scraper()
+        for base in live:
+            url = f"{base}/page/{page}/" if page > 1 else base
+            try:
+                r = s.get(url, timeout=4)
+                if r.status_code != 200 or len(r.text) < 1000 or self._is_dead_challenge_page(r.text, str(getattr(r, "url", ""))):
+                    self._mark_mirror_dead(base)
+                    continue
+                soup = BeautifulSoup(r.text, "html.parser")
+                results = []
+                seen = set()
+                for art in soup.find_all(["article", "div"], class_=lambda c: c and any(k in str(c) for k in ("post", "item", "anime", "film"))):
+                    a = art.find("a", href=True)
+                    if not a:
+                        continue
+                    href = a["href"]
+                    if href in seen:
+                        continue
+                    seen.add(href)
+                    full_url = href if href.startswith("http") else f"{base}{href}"
+                    h = art.find(["h1", "h2", "h3", "h4", "h5", "header", "span"])
+                    title = h.get_text(strip=True) if h else a.get_text(strip=True)
+                    if not title or len(title) < 3:
+                        continue
+                    poster = extract_poster_url(art, base)
+                    results.append({"title": title, "url": full_url, "poster": poster, "source": "ToonAnime"})
+                if results:
+                    self._base_url = base
+                    return results
+            except Exception:
+                self._mark_mirror_dead(base)
         return []
 
     async def resolve_episode(

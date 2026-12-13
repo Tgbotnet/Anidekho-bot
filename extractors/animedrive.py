@@ -10,17 +10,20 @@ import re
 import urllib.parse
 from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
-import cloudscraper
+import requests
 
 from utils.proxy import aiohttp_proxy_kwargs, create_scraper
+from extractors._base import (
+    clean_search_query,
+    get_shared_scraper,
+    parse_wordpress_articles,
+)
 
 log = logging.getLogger(__name__)
 
 
-def _get_scraper() -> cloudscraper.CloudScraper:
-    return create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
+def _get_scraper() -> requests.Session:
+    return get_shared_scraper()
 
 
 def is_playable_media_url(url: str) -> bool:
@@ -58,13 +61,13 @@ def _decode_animedrive_dl(href: str) -> str | None:
 
 
 class AnimeDriveExtractor:
-    """Extracts 4K, 1080p, 720p, 480p anime streams & movies from AnimeDrive (animedrive.cc / animedrive.me)."""
+    """Extracts 4K, 1080p, 720p, 480p anime streams & movies from AnimeDrive (animedrive.in)."""
 
     def __init__(self):
-        self._base_url = "https://animedrive.cc"
-        self._fallback_url = "https://animedrive.me"
+        self._base_url = "https://animedrive.in"
+        self._fallback_url = "https://animedrive.cc"
 
-    def _get_scraper(self) -> cloudscraper.CloudScraper:
+    def _get_scraper(self) -> requests.Session:
         return _get_scraper()
 
     async def search(self, query: str) -> list[dict]:
@@ -76,12 +79,7 @@ class AnimeDriveExtractor:
         s = _get_scraper()
         from extractors import domains
         domains.live_base(self, "animedrive")
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu|uncensored|episodes).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        search_query = clean_search_query(query)
 
         queries_to_try = [search_query]
         if ":" in search_query:
@@ -89,28 +87,17 @@ class AnimeDriveExtractor:
         if " - " in search_query:
             queries_to_try.append(search_query.split(" - ")[0].strip())
 
+        bases = list(dict.fromkeys([self._base_url, self._fallback_url]))
         for q_attempt in queries_to_try:
-            for base in [self._base_url, self._fallback_url]:
+            for base in bases:
                 url = f"{base}/?s={quote_plus(q_attempt)}"
                 try:
                     r = s.get(url, timeout=25)
                     if r.status_code != 200:
                         continue
-                    soup = BeautifulSoup(r.text, "html.parser")
-                    results = []
-                    for art in soup.find_all("article"):
-                        a = art.find("a", href=True)
-                        title_el = art.find(["h1", "h2", "h3", "h4"])
-                        img = art.find("img")
-                        if a and title_el:
-                            title_text = title_el.get_text(strip=True)
-                            raw_p = img.get("src") or img.get("data-src", "") if img else ""
-                            from utils.anilist import is_valid_poster_url
-                            results.append({
-                                "title": title_text,
-                                "url": a["href"],
-                                "poster": raw_p if is_valid_poster_url(raw_p) else "",
-                            })
+                    results = parse_wordpress_articles(
+                        r.text, source_name="AnimeDrive", base_url=base,
+                    )
                     if results:
                         return results
                 except Exception as e:
@@ -127,37 +114,15 @@ class AnimeDriveExtractor:
         s = self._get_scraper()
         from extractors import domains
         domains.live_base(self, "animedrive")
-        for base in [self._base_url, self._fallback_url]:
+        for base in dict.fromkeys([self._base_url, self._fallback_url]):
             url = f"{base}/page/{page}/" if page > 1 else base
             try:
                 r = s.get(url, timeout=25)
                 if r.status_code != 200:
                     continue
-                soup = BeautifulSoup(r.text, "html.parser")
-                results = []
-                seen = set()
-                for art in soup.find_all("article"):
-                    a = art.find("a", href=True)
-                    title_el = art.find(["h1", "h2", "h3", "h4"])
-                    img = art.find("img")
-                    if a and title_el:
-                        href = a["href"]
-                        if href in seen:
-                            continue
-                        seen.add(href)
-                        title_text = title_el.get_text(strip=True)
-                        raw_p = ""
-                        if img:
-                            raw_p = img.get("data-src") or img.get("src", "")
-                            if raw_p.startswith("data:"):
-                                raw_p = img.get("data-src", "")
-                        from utils.anilist import is_valid_poster_url
-                        results.append({
-                            "title": title_text,
-                            "url": href,
-                            "poster": raw_p if is_valid_poster_url(raw_p) else "",
-                            "source": "AnimeDrive",
-                        })
+                results = parse_wordpress_articles(
+                    r.text, source_name="AnimeDrive", base_url=base,
+                )
                 if results:
                     return results
             except Exception as e:
@@ -512,14 +477,14 @@ class AnimeDriveExtractor:
                     "verified_quality": "4K" if is_4k else q_label,
                     "size_mb": cand_size,
                     "server": "AnimeDrive",
-                    "referer": "https://link.animedrive.me/",
+                    "referer": urljoin(link_page or self._base_url, "/"),
                     "poster": target_poster,
                 }
 
         log.warning("AnimeDrive: Could not resolve playable stream for '%s' S%dE%d", anime_title, season, episode)
         return None
 
-    def _resolve_hubcloud(self, s: cloudscraper.CloudScraper, hubcloud_url: str) -> str | None:
+    def _resolve_hubcloud(self, s: requests.Session, hubcloud_url: str) -> str | None:
         """Resolve a HubCloud link to direct Google Cloud Storage (ZipDisk), R2, or fast stream URL."""
         try:
             r = s.get(hubcloud_url, timeout=15)
@@ -616,7 +581,7 @@ class AnimeDriveExtractor:
 
         prompt = (
             f"Command: Locate and resolve the stream/download link for anime '{anime_title}' "
-            f"Season {season} Episode {episode} with quality preference '{quality_pref}' on AnimeDrive (https://animedrive.me).\n"
+            f"Season {season} Episode {episode} with quality preference '{quality_pref}' on AnimeDrive ({self._base_url}).\n"
             f"1. Search AnimeDrive catalog.\n"
             f"2. Inspect the series page and episode download buttons.\n"
             f"3. Return the direct video/file URL or stream URL.\n"
@@ -661,7 +626,7 @@ class AnimeDriveExtractor:
                                     "url": u,
                                     "quality": j.get("quality", quality_pref),
                                     "server": "AnimeDrive (AI Resolved)",
-                                    "referer": "https://animedrive.me/",
+                                    "referer": f"{self._base_url.rstrip('/')}/",
                                 }
         except Exception as e:
             log.warning("AnimeDrive AI fallback resolution failed: %s", e)

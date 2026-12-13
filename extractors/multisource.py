@@ -152,8 +152,10 @@ class MultiSourceManager:
             if not raw_items:
                 return []
 
+            _rel.note_source_success(canonical)
             return self._process_search_items(canonical, raw_items)
         except Exception as e:
+            _rel.note_source_failure(canonical, str(e))
             log.warning("search_by_source on %s failed for '%s': %s", canonical, query, e)
             return []
 
@@ -212,9 +214,19 @@ class MultiSourceManager:
                         log.warning("Fallback search task failed for '%s': %s", query, _te)
                         continue
                     if _err is not None:
+                        try:
+                            from extractors import reliability as _rel
+                            _rel.note_source_failure(_name, str(_err))
+                        except Exception:
+                            pass
                         log.warning("Fallback search on %s failed for '%s': %s", _name, query, _err)
                         continue
                     if _items:
+                        try:
+                            from extractors import reliability as _rel
+                            _rel.note_source_success(_name)
+                        except Exception:
+                            pass
                         _raw[_name] = _items
                 if not _done:
                     log.info("Fallback search: 30s cap reached (%d source(s) answered)", len(_raw))
@@ -282,44 +294,21 @@ class MultiSourceManager:
             return []
 
         try:
-            raw_items = await extractor.get_recent(page=page)
+            from extractors import reliability as _rel
+            if _rel.is_source_benched(canonical):
+                log.info("Source '%s' is benched — skipping get_recent_by_source", canonical)
+                return []
+            raw_items = await asyncio.wait_for(extractor.get_recent(page=page), timeout=25)
             if not raw_items:
                 return []
-
-            results: list[SearchResult] = []
-            seen_slugs = set()
-            for item in raw_items:
-                raw_title = item.get("title", "")
-                title = clean_title(raw_title) or raw_title
-                url = item.get("url", "")
-                poster = item.get("poster", "")
-
-                slug = re.sub(r"[^a-zA-Z0-9]+", "-", title.lower()).strip("-")
-                if not slug or slug in seen_slugs:
-                    continue
-                seen_slugs.add(slug)
-
-                is_movie = "movie" in title.lower() or "film" in title.lower()
-                self._slug_registry[slug] = {
-                    "source": canonical,
-                    "title": title,
-                    "url": url,
-                    "poster": poster,
-                    "content_type": "movie" if is_movie else "series",
-                }
-                from utils.helpers import short_slug
-                self._slug_registry[short_slug(slug)] = self._slug_registry[slug]
-
-                results.append(SearchResult(
-                    title=f"{title} [{canonical}]",
-                    slug=slug,
-                    url=url,
-                    content_type="movie" if is_movie else "series",
-                    poster=poster,
-                    source=canonical,
-                ))
-            return results
+            _rel.note_source_success(canonical)
+            return self._process_search_items(canonical, raw_items)
         except Exception as e:
+            try:
+                from extractors import reliability as _rel
+                _rel.note_source_failure(canonical, str(e))
+            except Exception:
+                pass
             log.warning("get_recent_by_source on %s failed (page %d): %s", canonical, page, e)
             return []
 
@@ -757,6 +746,55 @@ class MultiSourceManager:
         log.info("Fallback source '%s' selected [%s via %s]: %s",
                  best["source"], best["quality"], best["provider"], best["url"][:80])
         return best
+
+    async def probe_sources_status(self) -> list[dict]:
+        """Concurrently probe live domain & bench state for all 10 sources."""
+        from bot.source_config import SOURCE_CATALOG
+        from extractors import domains, reliability as _rel
+
+        _key_map = {
+            "AnimeDekho": "animedekho",
+            "AnimeDubHindi": "animedubhindi",
+            "ToonWorld4All": "toonworld4all",
+            "RareAnimes": "rareanimes",
+            "DeadToons": "deadtoons",
+            "TOONo": "toono",
+            "ToonAnime": "toonanime",
+            "AnimeDrive": "animedrive",
+            "ToonFlix": "toonflix",
+            "4KHDHub": "4khdhub",
+        }
+
+        async def _check_one(name: str, desc: str) -> dict:
+            dkey = _key_map.get(name, name.lower())
+            benched = _rel.is_source_benched(name)
+            origin = ""
+            alive = False
+            try:
+                origin = await asyncio.wait_for(domains.resolve_base_async(dkey), timeout=8.0)
+                alive = bool(origin) and not domains._is_parked(origin)
+            except Exception:
+                pass
+            return {
+                "name": name,
+                "desc": desc,
+                "origin": origin or (domains.KNOWN_ALTERNATES.get(dkey) or [""])[0],
+                "benched": benched,
+                "alive": alive and not benched,
+            }
+
+        results = await asyncio.gather(
+            *[_check_one(name, desc) for name, desc in SOURCE_CATALOG],
+            return_exceptions=True,
+        )
+        out: list[dict] = []
+        for idx, (name, desc) in enumerate(SOURCE_CATALOG):
+            res = results[idx]
+            if isinstance(res, dict):
+                out.append(res)
+            else:
+                out.append({"name": name, "desc": desc, "origin": "", "benched": False, "alive": False})
+        return out
 
 
 multi_source_manager = MultiSourceManager()

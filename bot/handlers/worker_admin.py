@@ -57,12 +57,12 @@ def get_network_speeds() -> tuple[str, str]:
 
 
 def format_stats_card() -> str:
-    """Format the exact ASCII/Unicode VPS stats banner requested by user."""
+    """Format the dark-cinematic VPS stats banner."""
     from bot.health import get_uptime, get_system_stats
+    from bot.emojis import BULLET, DOT, LINE
     import psutil
 
     _, uptime_str = get_uptime()
-    # Format uptime nicely as Xh Ym Zs
     uptime_fmt = uptime_str.replace(" ", "")
 
     sys_stats = get_system_stats()
@@ -77,12 +77,13 @@ def format_stats_card() -> str:
     total_ram_gb = round(vm.total / (1024 ** 3), 2)
 
     return (
-        f"📊 <b>BOT STATS</b>   » <code>{total_disk_gb:.2f} GB</code>\n"
-        "▬▬▬▬▬▬✘▬▬▬▬▬▬\n"
-        f"╭ CPU » <code>{sys_stats['cpu_pct']:.1f}%</code> | UP » <code>{uptime_fmt}</code>\n"
-        f"┊ RAM » <code>{sys_stats['ram_pct']:.2f}%</code> ({used_mb:.2f} MB/{total_ram_gb:.2f} GB)\n"
-        f"┊ DISK » <code>{sys_stats['disk_pct']:.1f}%</code> | FREE <code>{free_gb:.2f} GB</code>\n"
-        f"╰ DL » <code>{dl_str}</code> | UL » <code>{ul_str}</code>"
+        f"📊  <b>S Y S T E M   S T A T S</b>  {DOT}  <code>{total_disk_gb:.2f} GB</code>\n"
+        f"{LINE}\n"
+        f"{BULLET} <b>CPU:</b> <code>{sys_stats['cpu_pct']:.1f}%</code>  {DOT}  <b>Uptime:</b> <code>{uptime_fmt}</code>\n"
+        f"{BULLET} <b>RAM:</b> <code>{sys_stats['ram_pct']:.2f}%</code> ({used_mb:.2f} MB / {total_ram_gb:.2f} GB)\n"
+        f"{BULLET} <b>Disk:</b> <code>{sys_stats['disk_pct']:.1f}%</code>  {DOT}  <b>Free:</b> <code>{free_gb:.2f} GB</code>\n"
+        f"{BULLET} <b>Net:</b> ↓ <code>{dl_str}</code>  {DOT}  ↑ <code>{ul_str}</code>\n"
+        f"{LINE}"
     )
 
 
@@ -97,8 +98,32 @@ async def cmd_stats(client: Client, message: Message):
             await message.reply_text("⛔ Access denied.")
             return
 
+    from bot.ui import TelegramScreen, reply_screen
     card = format_stats_card()
-    await message.reply_text(card, parse_mode=enums.ParseMode.HTML)
+    rich = f"<h1>📊 System Stats</h1><blockquote>{card}</blockquote>"
+    buttons = [[
+        InlineKeyboardButton("🔄 Refresh", callback_data="stats:refresh"),
+        InlineKeyboardButton("🩺 Health", callback_data="health:refresh"),
+        InlineKeyboardButton("✕ Close", callback_data="settings_action:close"),
+    ]]
+    await reply_screen(message, TelegramScreen(card, rich), reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def stats_callback(client: Client, query: CallbackQuery):
+    """Handle stats:refresh callback."""
+    from bot.ui import TelegramScreen, edit_screen
+    card = format_stats_card()
+    rich = f"<h1>📊 System Stats</h1><blockquote>{card}</blockquote>"
+    buttons = [[
+        InlineKeyboardButton("🔄 Refresh", callback_data="stats:refresh"),
+        InlineKeyboardButton("🩺 Health", callback_data="health:refresh"),
+        InlineKeyboardButton("✕ Close", callback_data="settings_action:close"),
+    ]]
+    try:
+        await edit_screen(query.message, TelegramScreen(card, rich), reply_markup=InlineKeyboardMarkup(buttons))
+    except Exception:
+        pass
+    await query.answer("Stats refreshed")
 
 
 async def cmd_users_count(client: Client, message: Message):
@@ -418,22 +443,34 @@ async def cmd_fsub(client: Client, message: Message):
     current_chan = await db.get_fsub_channel()
     fsub_mod = await db.get_fsub_mod()
 
+    from bot.emojis import BULLET, LINE
+    from bot.ui import TelegramScreen, reply_screen
+
     text = (
-        "📢 <b>Force Subscribe (FSub) System</b>\n\n"
-        f"• <b>Target Channel:</b> <code>{current_chan or 'Disabled'}</code>\n"
-        f"• <b>Timer Link Mode (/fsub_mod):</b> <code>{'ON (2 min expiring links)' if fsub_mod else 'OFF (Standard links)'}</code>\n\n"
+        f"📢  <b>F O R C E   S U B S C R I B E</b>\n{LINE}\n\n"
+        f"{BULLET} <b>Target Channel:</b> <code>{current_chan or 'Disabled'}</code>\n"
+        f"{BULLET} <b>Timer Link Mode:</b> <code>{'ON (2m expiring)' if fsub_mod else 'OFF (Standard)'}</code>\n\n"
         "<b>Commands:</b>\n"
-        "• <code>/fsub &lt;channel_id_or_username&gt;</code> — Set FSub channel\n"
-        "• <code>/fsub off</code> — Disable FSub check\n"
-        "• <code>/fsub_mod on</code> — Enable 2-minute expiring timer links\n"
-        "• <code>/fsub_mod off</code> — Use standard permanent links"
+        f"{BULLET} <code>/fsub &lt;channel_id_or_@user&gt;</code> — Set channel\n"
+        f"{BULLET} <code>/fsub off</code> — Disable FSub check\n"
+        f"{BULLET} <code>/fsub_mod on|off</code> — Toggle expiring links"
+    )
+    rich = (
+        "<h1>📢 Force Subscribe</h1>"
+        f"<ul><li><b>Channel:</b> <code>{current_chan or 'Disabled'}</code></li>"
+        f"<li><b>Timer Mode:</b> {'ON (2m expiring)' if fsub_mod else 'OFF (Standard)'}</li></ul>"
     )
     buttons = [
         [
             InlineKeyboardButton(f"Timer Mode: {'ON ✅' if fsub_mod else 'OFF ❌'}", callback_data="toggle_fsub_mod"),
-        ]
+            InlineKeyboardButton("🔒 Set Channel", callback_data="conn:prompt:fsub"),
+        ],
+        [
+            InlineKeyboardButton("🔌 /connect Channels", callback_data="conn:channels"),
+            InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
+        ],
     ]
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))
+    await reply_screen(message, TelegramScreen(text, rich), reply_markup=InlineKeyboardMarkup(buttons))
 
 
 async def cmd_fsub_mod(client: Client, message: Message):

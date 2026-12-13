@@ -15,8 +15,8 @@ class SiteConfig:
     episode_path: str = "/epi"
     embed_pattern: str = "https://animedekho.tv/?trdekho={server}&trid={post_id}&trtype=2"
     category_api: str = "https://animedekho.tv/wp-json/wp/v2/categories"
-    # Legacy domain kept as fallback when .tv returns 403/404 (V2 #7-#10).
-    fallback_base_url: str = "https://animedekho.app"
+    # Optional fallback origin (animedekho.app DNS is dead; leave empty unless overridden).
+    fallback_base_url: str = os.environ.get("ANIME_FALLBACK_URL", "")
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"

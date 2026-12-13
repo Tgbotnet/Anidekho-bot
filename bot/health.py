@@ -378,6 +378,10 @@ async def format_health_dashboard(main_client: Client) -> tuple[str, InlineKeybo
             InlineKeyboardButton("📜 View Logs", callback_data="health:logs"),
             InlineKeyboardButton("🧹 Clear Errors", callback_data="health:clear_errors"),
         ],
+        [
+            InlineKeyboardButton("🔌 /connect Hub", callback_data="conn:home"),
+            InlineKeyboardButton("❌ Close", callback_data="settings_action:close"),
+        ],
     ]
     return caption, InlineKeyboardMarkup(buttons)
 

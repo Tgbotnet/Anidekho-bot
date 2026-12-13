@@ -10,7 +10,9 @@ from datetime import datetime, timezone, timedelta
 from bot.telegram import Client, enums, filters
 from bot.telegram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
+from bot.emojis import BULLET, DOT, LINE
 from bot.schedule import schedule_service, DAY_NAMES
+from bot.ui import TelegramScreen, edit_screen
 
 log = logging.getLogger(__name__)
 
@@ -69,32 +71,61 @@ def _build_modern_schedule_markup(
     current_mode: str,
     page: int,
     total_pages: int,
+    selected_day: int | None = None,
 ) -> InlineKeyboardMarkup:
-    """Build modern schedule navigation matching Issue #4 screenshots."""
+    """Build dark-cinematic schedule navigation with Today / Weekly / Upcoming & pagination."""
     keyboard: list[list[InlineKeyboardButton]] = []
 
-    # Main action row: Today / Upcoming toggle + Close
-    if current_mode == "upcoming":
-        row1 = [
-            InlineKeyboardButton("📅 Today's Schedule", callback_data="sch:today:1"),
-            InlineKeyboardButton("❌ Close", callback_data="sch:close"),
-        ]
-    else:
-        row1 = [
-            InlineKeyboardButton("📆 Upcoming Schedule", callback_data="sch:upcoming:1"),
-            InlineKeyboardButton("❌ Close", callback_data="sch:close"),
-        ]
-    keyboard.append(row1)
+    keyboard.append([
+        InlineKeyboardButton(
+            f"{'● ' if current_mode == 'today' else ''}📅 Today",
+            callback_data="sch:today:1",
+        ),
+        InlineKeyboardButton(
+            f"{'● ' if current_mode == 'week' else ''}📆 Weekly",
+            callback_data=f"sch:week:{selected_day if selected_day is not None else 0}:1",
+        ),
+        InlineKeyboardButton(
+            f"{'● ' if current_mode == 'upcoming' else ''}🔜 Upcoming",
+            callback_data="sch:upcoming:1",
+        ),
+    ])
 
-    # Pagination if needed
+    if current_mode == "week":
+        row_a = [
+            InlineKeyboardButton(
+                f"{'● ' if selected_day == i else ''}{DAY_NAMES[i][:3]}",
+                callback_data=f"sch:week:{i}:1",
+            )
+            for i in range(4)
+        ]
+        row_b = [
+            InlineKeyboardButton(
+                f"{'● ' if selected_day == i else ''}{DAY_NAMES[i][:3]}",
+                callback_data=f"sch:week:{i}:1",
+            )
+            for i in range(4, 7)
+        ]
+        keyboard.append(row_a)
+        keyboard.append(row_b)
+
     if total_pages > 1:
         nav_row = []
         if page > 1:
-            nav_row.append(InlineKeyboardButton("◀ Prev", callback_data=f"sch:{current_mode}:{page-1}"))
+            cb = f"sch:{current_mode}:{selected_day}:{page-1}" if current_mode == "week" else f"sch:{current_mode}:{page-1}"
+            nav_row.append(InlineKeyboardButton("◂ Prev", callback_data=cb))
         nav_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="sch:noop"))
         if page < total_pages:
-            nav_row.append(InlineKeyboardButton("Next ▶", callback_data=f"sch:{current_mode}:{page+1}"))
+            cb = f"sch:{current_mode}:{selected_day}:{page+1}" if current_mode == "week" else f"sch:{current_mode}:{page+1}"
+            nav_row.append(InlineKeyboardButton("Next ▸", callback_data=cb))
         keyboard.append(nav_row)
+
+    refresh_cb = f"sch:{current_mode}:{selected_day}:{page}" if current_mode == "week" else f"sch:{current_mode}:{page}"
+    keyboard.append([
+        InlineKeyboardButton("↻ Refresh", callback_data=refresh_cb),
+        InlineKeyboardButton("⌂ Menu", callback_data="m:main"),
+        InlineKeyboardButton("✕ Close", callback_data="sch:close"),
+    ])
 
     return InlineKeyboardMarkup(keyboard)
 
@@ -175,100 +206,96 @@ def _format_schedule_text(
 _format_classic_schedule_text = _format_schedule_text
 
 
-def _format_modern_schedule_text(
+def _format_modern_schedule_screen(
     schedules: list[dict],
     mode: str,
     page: int,
-) -> tuple[str, int]:
-    """Format modern schedule box layout matching Issue #4 screenshots."""
-    is_upcoming = (mode == "upcoming")
-    header_title = "✦ <b>UPCOMING ANIME SCHEDULE</b> ✦" if is_upcoming else "✦ <b>TODAY'S ANIME SCHEDULE</b> ✦"
-    end_tag = "END OF UPCOMING LIST" if is_upcoming else "END OF TODAY'S LIST"
+    selected_day: int | None = None,
+) -> tuple[TelegramScreen, int]:
+    """Build dark-cinematic TelegramScreen for schedule views."""
+    if mode == "upcoming":
+        heading = "UPCOMING ANIME SCHEDULE"
+        rich_title = "🔜 Upcoming Schedule (48h)"
+    elif mode == "week":
+        day_name = DAY_NAMES[selected_day] if selected_day is not None and 0 <= selected_day < 7 else "Weekly"
+        heading = f"{day_name.upper()} SCHEDULE"
+        rich_title = f"📆 {day_name} Schedule"
+    else:
+        heading = "TODAY'S ANIME SCHEDULE"
+        rich_title = "📅 Today's Schedule"
 
     if not schedules:
-        text = (
-            f"{header_title}\n"
-            f"<blockquote>╔══════════════════════════════════\n"
-            f"╠ ℹ️ <i>No scheduled anime releases found.</i>\n"
-            f"╚══════════════════════════════════</blockquote>\n"
-            f"<blockquote>《 ✧ {end_tag} ✧ 》</blockquote>"
+        fallback = (
+            f"📅  <b>{heading}</b>\n"
+            f"{LINE}\n\n"
+            f"<blockquote><i>No scheduled releases found for this window.</i></blockquote>"
         )
-        return text, 1
+        rich = (
+            f"<h1>{rich_title}</h1>"
+            "<blockquote>No scheduled releases found for this window.</blockquote>"
+            "<footer>Switch day or mode below.</footer>"
+        )
+        return TelegramScreen(fallback, rich), 1
 
     total_items = len(schedules)
     total_pages = max(1, math.ceil(total_items / ITEMS_PER_PAGE))
     page = max(1, min(page, total_pages))
 
     start_idx = (page - 1) * ITEMS_PER_PAGE
-    end_idx = start_idx + ITEMS_PER_PAGE
-    page_items = schedules[start_idx:end_idx]
+    page_items = schedules[start_idx : start_idx + ITEMS_PER_PAGE]
 
-    blocks = []
-    for s in page_items:
+    blocks: list[str] = []
+    rich_items: list[str] = []
+
+    for idx, s in enumerate(page_items, start=start_idx + 1):
         if s.get("source") == "animedubhindi":
             anime_title = html.escape(s.get("title", "Unknown Anime"))
             season_str = s.get("season", "Season 1")
             ep = s.get("episode", 1)
-            day_str = s.get("day", "Today")
-            time_str = s.get("time", "")
-            audio_str = s.get("audio", "Hindi Dub")
-            m_s = re.search(r"\d+", season_str)
+            day_str = html.escape(str(s.get("day", "Today")))
+            time_str = html.escape(str(s.get("time", "")))
+            audio_str = html.escape(str(s.get("audio", "Hindi Dub")))
+            m_s = re.search(r"\d+", str(season_str))
             s_num = int(m_s.group(0)) if m_s else 1
-            detail_lines = (
-                f"╠ ✎ S{s_num:02d}-EP{ep:02d} (Dub)\n"
-                f"╠ 📅 Day: {day_str}\n"
-                f"╠ ⏰ Time: {time_str} IST\n"
-                f"╠ 🇮🇳 Audio: {audio_str}"
-            )
-            item_str = f"╠ ❖ <b>{anime_title}</b>\n{detail_lines}"
-            blocks.append(item_str)
+            ep_code = f"S{s_num:02d} · EP {ep:02d}"
+            meta = f"<code>{ep_code}</code> {DOT} {day_str} {time_str} IST {DOT} 🇮🇳 {audio_str}"
+            blocks.append(f"<b>{idx}. {anime_title}</b>\n{BULLET} {meta}")
+            rich_items.append(f"<li><b>{anime_title}</b> — {meta}</li>")
         else:
             media = s.get("media", {})
             title_dict = media.get("title", {})
-            anime_title = title_dict.get("english") or title_dict.get("romaji") or "Unknown Anime"
-            anime_title = html.escape(anime_title)
+            anime_title = html.escape(title_dict.get("english") or title_dict.get("romaji") or "Unknown Anime")
             ep = s.get("episode", 1)
             airing_ts = s.get("airingAt", 0)
+            ist_time = schedule_service.format_ist_time(airing_ts) if airing_ts else "TBA"
+            countdown = schedule_service.format_countdown(airing_ts) if airing_ts else "Upcoming"
+            ep_code = f"S01 · EP {ep:02d}"
+            meta = f"<code>{ep_code}</code> {DOT} {countdown} {DOT} {ist_time}"
+            blocks.append(f"<b>{idx}. {anime_title}</b>\n{BULLET} {meta}")
+            rich_items.append(f"<li><b>{anime_title}</b> — {meta}</li>")
 
-            if is_upcoming:
-                if airing_ts:
-                    dt = datetime.fromtimestamp(airing_ts, tz=timezone.utc)
-                    ist_dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
-                    day_name = ist_dt.strftime("%A")
-                    time_str = ist_dt.strftime("%I:%M %p IST")
-                    date_str = ist_dt.strftime("%d %b %Y")
-                    detail_lines = (
-                        f"╠ ✎ S01-Coming Soon (Dub)\n"
-                        f"╠ 📅 Day: {day_name}\n"
-                        f"╠ ⏰ Time: {time_str}\n"
-                        f"╠ 🚀 Date: {date_str}\n"
-                        f"╠ 🇮🇳 Audio: Hindi Dub"
-                    )
-                else:
-                    detail_lines = (
-                        f"╠ ✎ S01-Coming Soon (Dub)\n"
-                        f"╠ ⚠️ Date: Not Announced\n"
-                        f"╠ 🇮🇳 Audio: Hindi Dub"
-                    )
-            else:
-                ist_time = schedule_service.format_ist_time(airing_ts)
-                detail_lines = (
-                    f"╠ ✎ S01-EP{ep:02d} (Dub)\n"
-                    f"╠ 🇮🇳 Hindi: {ist_time}"
-                )
-
-            item_str = f"╠ ❖ <b>{anime_title}</b>\n{detail_lines}"
-            blocks.append(item_str)
-
-    box_content = "\n║\n".join(blocks)
-    text = (
-        f"{header_title}\n"
-        f"<blockquote>╔══════════════════════════════════\n"
-        f"{box_content}\n"
-        f"╚══════════════════════════════════</blockquote>\n"
-        f"<blockquote>《 ✧ {end_tag} ✧ 》</blockquote>"
+    fallback = (
+        f"📅  <b>{heading}</b>  {DOT}  Page {page}/{total_pages}\n"
+        f"{LINE}\n\n"
+        + "\n\n".join(blocks)
+        + f"\n\n{LINE}"
     )
-    return text, total_pages
+    rich = (
+        f"<h1>{rich_title}</h1>"
+        f"<p>Page <b>{page}</b> of <b>{total_pages}</b> {DOT} {total_items} release(s)</p>"
+        f"<ul>{''.join(rich_items)}</ul>"
+        "<footer>Times shown in IST.</footer>"
+    )
+    return TelegramScreen(fallback, rich), total_pages
+
+
+def _format_modern_schedule_text(
+    schedules: list[dict],
+    mode: str,
+    page: int,
+) -> tuple[str, int]:
+    screen, total_pages = _format_modern_schedule_screen(schedules, mode, page)
+    return screen.text, total_pages
 
 
 async def cmd_schedule(client: Client, message: Message):
@@ -280,14 +307,15 @@ async def cmd_schedule(client: Client, message: Message):
     schedules = await schedule_service.get_today_schedule()
 
     if sched_style == "modern":
-        text, total_pages = _format_modern_schedule_text(schedules, mode="today", page=1)
+        screen, total_pages = _format_modern_schedule_screen(schedules, mode="today", page=1)
         markup = _build_modern_schedule_markup("today", page=1, total_pages=total_pages)
     else:
         text, total_pages = _format_schedule_text(schedules, mode="today", page=1)
+        screen = TelegramScreen(text)
         markup = _build_schedule_menu_markup("today", page=1, total_pages=total_pages)
 
     try:
-        await status_msg.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(status_msg, screen, reply_markup=markup)
     except Exception as e:
         log.warning("Failed displaying schedule: %s", e)
 
@@ -329,14 +357,19 @@ async def schedule_callback(client: Client, query: CallbackQuery):
         schedules = await schedule_service.get_today_schedule()
 
     if sched_style == "modern":
-        text, total_pages = _format_modern_schedule_text(schedules, mode=mode, page=page)
-        markup = _build_modern_schedule_markup(mode, page=page, total_pages=total_pages)
+        screen, total_pages = _format_modern_schedule_screen(
+            schedules, mode=mode, page=page, selected_day=selected_day
+        )
+        markup = _build_modern_schedule_markup(
+            mode, page=page, total_pages=total_pages, selected_day=selected_day
+        )
     else:
         text, total_pages = _format_schedule_text(schedules, mode=mode, page=page, selected_day=selected_day)
+        screen = TelegramScreen(text)
         markup = _build_schedule_menu_markup(mode, page=page, total_pages=total_pages, selected_day=selected_day)
 
     try:
-        await query.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await edit_screen(query.message, screen, reply_markup=markup)
         await query.answer()
     except Exception as e:
         log.debug("Schedule edit error: %s", e)

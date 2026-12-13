@@ -18,13 +18,14 @@ export default async function (req: Request, res: Response) {
     if (url.endsWith('.m3u8'))
         await m3u8(url, req, res);
     else
-        await handleResourceRequest(url, res, res);
+        await handleResourceRequest(url, req, res);
 }
 
 async function m3u8(url: string, req: Request, res: Response) {
     const Url = new URL(url);
 
     const response = await fetch(url, {
+        signal: AbortSignal.timeout(15000),
         headers: {
             'user-agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0',
             'accept': '*/*',
@@ -59,29 +60,35 @@ async function m3u8(url: string, req: Request, res: Response) {
     const bodySplit = body.split("\n");
     let responseBody = '';
     bodySplit.forEach(line => {
-        const fileName = Buffer.from(line.split('/').pop()!, 'base64').toString('utf-8');
-        if (line.startsWith("http://") || line.startsWith("https://")) {
-            line = `${EnvURL}/proxy/hls/?url=${encodeURIComponent(line)}&filename=${encodeURIComponent(fileName)}`;
-        } else if (line && !line.startsWith("#")) {
-            const absUrl = new URL(line, url).toString();
+        const trimmed = line.trim();
+        const rawSegment = trimmed.split('/').pop() || 'segment';
+        const fileName = rawSegment.split('?')[0] || 'segment';
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            line = `${EnvURL}/proxy/hls/?url=${encodeURIComponent(trimmed)}&filename=${encodeURIComponent(fileName)}`;
+        } else if (trimmed && !trimmed.startsWith("#")) {
+            const absUrl = new URL(trimmed, url).toString();
             line = `${EnvURL}/proxy/hls/?url=${encodeURIComponent(absUrl)}&filename=${encodeURIComponent(fileName)}`;
         }
         responseBody += line + "\n";
     });
 
+    const skipHeaders = new Set(['content-length', 'content-encoding', 'transfer-encoding', 'content-type']);
     for (const [key, value] of response.headers.entries()) {
-        res.setHeader(key, value);
+        if (!skipHeaders.has(key.toLowerCase())) {
+            res.setHeader(key, value);
+        }
     }
     res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('content-type', 'application/X-mpegURL');
+    res.setHeader('content-type', 'application/vnd.apple.mpegurl');
 
     res.send(responseBody);
 }
 
-async function handleResourceRequest(url, req, res) {
+async function handleResourceRequest(url: string, req: Request, res: Response) {
     const Url = new URL(url);
 
     const response = await fetch(url, {
+        signal: AbortSignal.timeout(20000),
         headers: {
             'user-agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0',
             'accept': '*/*',

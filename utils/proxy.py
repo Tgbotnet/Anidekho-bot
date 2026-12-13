@@ -106,9 +106,9 @@ def configure_requests_session(session: Any) -> Any:
 
 
 def create_scraper(**kwargs):
-    """Create a plain cloudscraper instance (no proxy)."""
-    import cloudscraper
-    return cloudscraper.create_scraper(**kwargs)
+    """Create a CFBypassSession instance (replaces cloudscraper, no proxy)."""
+    from utils.cf_bypass import CFBypassSession
+    return CFBypassSession(**kwargs)
 
 
 def playwright_proxy() -> dict[str, str] | None:

@@ -84,8 +84,13 @@ class _BrowserGate:
         self._lock = asyncio.Lock()
 
     async def _ensure(self, base_url: str):
-        if self._context is not None:
-            return self._context
+        if self._context is not None and self._browser is not None:
+            try:
+                if self._browser.is_connected():
+                    return self._context
+            except Exception:
+                pass
+            await self.close()
         from playwright.async_api import async_playwright
 
         self._pw = await async_playwright().start()
@@ -285,14 +290,69 @@ def _looks_like_mediator_target(url: str) -> bool:
     return any(h in u for h in _MEDIATOR_TARGET_HINTS)
 
 
+def decode_mediator_payload(html_text: str) -> str | None:
+    """Decode s('o', '<payload>', ...) from greenmotors.* / s-b0t mediator pages.
+
+    Format: base64 -> base64 -> rot13 -> base64 -> JSON({"o": base64(url)}).
+    """
+    if not html_text:
+        return None
+    import base64
+    import codecs
+    import json
+    import re
+
+    m = re.search(r"s\(\s*['\"]o['\"]\s*,\s*['\"]([A-Za-z0-9+/=]+)['\"]", html_text)
+    if not m:
+        return None
+    raw = m.group(1)
+    try:
+        def _b64(val: str) -> str:
+            val = val.strip()
+            val += "=" * (-len(val) % 4)
+            return base64.b64decode(val).decode("utf-8", errors="ignore")
+
+        step1 = _b64(raw)
+        step2 = _b64(step1)
+        step3 = codecs.decode(step2, "rot_13")
+        data = json.loads(_b64(step3))
+        if isinstance(data, dict) and data.get("o"):
+            target = _b64(str(data["o"])).strip()
+            if target.startswith(("http://", "https://")):
+                return target
+    except Exception as e:
+        log.debug("Mediator direct payload decode failed: %s", e)
+    return None
+
+
+def decode_mediator_direct_sync(mediator_url: str, *, referer: str = "", timeout: float = 15.0) -> str | None:
+    """Fast HTTP decode of s-b0t / greenmotors.* ad-mediator pages without Chromium."""
+    try:
+        from extractors._base import get_shared_scraper
+        scraper = get_shared_scraper()
+        headers = {"Referer": referer} if referer else {}
+        resp = scraper.get(mediator_url, headers=headers, timeout=timeout, allow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        target = decode_mediator_payload(resp.text)
+        if target:
+            log.info("Mediator decoded directly: %s → %s", mediator_url[:60], target[:80])
+            return target
+    except Exception as e:
+        log.debug("Direct mediator fetch failed for %s: %s", mediator_url[:60], e)
+    return None
+
+
 def unlock_mediator_sync(mediator_url: str, *, referer: str = "",
                         timeout: float = 60.0) -> str | None:
     """Clear an ad-mediator page and return the real drive URL (sync).
 
-    Runs the Playwright **sync** API, so it must be called from a plain worker
-    thread (e.g. inside ``run_in_executor``) — never from the event loop thread.
-    Returns ``None`` when no target link can be recovered.
+    Tries fast pure-HTTP decoding first (greenmotors.*), falling back to the
+    Playwright sync API when needed. Must be called from a worker thread.
     """
+    direct = decode_mediator_direct_sync(mediator_url, referer=referer)
+    if direct:
+        return direct
     if not browser_available():
         return None
     try:
@@ -327,6 +387,13 @@ def unlock_mediator_sync(mediator_url: str, *, referer: str = "",
                     pass
 
                 def _collect() -> str | None:
+                    # 0) direct payload in current page HTML
+                    try:
+                        direct_html = decode_mediator_payload(page.content())
+                        if direct_html:
+                            return direct_html
+                    except Exception:
+                        pass
                     # 1) navigated popups / new tabs
                     for p in ctx.pages:
                         if p is not page and _looks_like_mediator_target(p.url):
