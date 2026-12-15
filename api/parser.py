@@ -24,15 +24,15 @@ def _base_url() -> str:
 
 # ── Regex patterns ────────────────────────────────────────────────
 RE_SERIES_URL = re.compile(
-    r"(?:https?://[^/]+)?/series-hindi/([^/?#]+)/?",
+    r"(?:https?://[^/]+)?/(?:series|series-hindi)/([^/?#]+)/?",
     re.IGNORECASE,
 )
 RE_MOVIE_URL = re.compile(
-    r"(?:https?://[^/]+)?/movie-hindi/([^/?#]+)/?",
+    r"(?:https?://[^/]+)?/(?:movie|movie-hindi)/([^/?#]+)/?",
     re.IGNORECASE,
 )
 RE_EPISODE_URL = re.compile(
-    r"(?:https?://[^/]+)?/epi/([^/?#]+?)-(\d+)x(\d+)/?",
+    r"(?:https?://[^/]+)?/(?:episode|epi)/([^/?#]+?)-(\d+)x(\d+)/?",
     re.IGNORECASE,
 )
 RE_TRDEKHO = re.compile(
@@ -229,7 +229,7 @@ def parse_series_detail(html: str, slug: str) -> Series:
 
     return Series(
         title=title, slug=slug,
-        url=f"{_base_url()}/series-hindi/{slug}/",
+        url=f"{_base_url()}/series/{slug}/",
         description=desc[:800], poster=poster,
         genres=genres[:10], seasons=seasons,
         dgt_series_id=dgt_series_id,
@@ -326,7 +326,7 @@ def parse_episode_page(html: str, ep_slug: str) -> Episode:
     return Episode(
         number=ep_num, slug=ep_slug, season=season,
         title=title, post_id=post_id, servers=servers,
-        page_url=f"{_base_url()}/epi/{ep_slug}/",
+        page_url=f"{_base_url()}/episode/{ep_slug}/",
         dgt_post_id=dgt_post_id, dgt_episode_id=dgt_episode_id,
     )
 
@@ -393,7 +393,7 @@ def parse_movie_page(html: str, slug: str) -> Movie:
 
     return Movie(
         title=title, slug=slug,
-        url=f"{_base_url()}/movie-hindi/{slug}/",
+        url=f"{_base_url()}/movie/{slug}/",
         description=desc[:800], poster=poster,
         genres=genres[:10], post_id=post_id, servers=servers,
         dgt_post_id=dgt_post_id,

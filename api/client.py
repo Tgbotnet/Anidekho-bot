@@ -335,18 +335,35 @@ class AnimeDekhoAPI:
         html, _ = await self._fetch_with_domain_fallback_meta(path)
         return html
 
+    async def _fetch_with_path_fallback(self, paths: list[str]) -> tuple[str, str]:
+        """Try each path (e.g. ``/episode/<slug>/`` then legacy ``/epi/<slug>/``) on live domain."""
+        last_err: Exception | None = None
+        for idx, path in enumerate(paths):
+            try:
+                html, base = await self._fetch_with_domain_fallback_meta(path)
+                return html, f"{base.rstrip('/')}{path}"
+            except Exception as e:
+                last_err = e
+                msg = str(e)
+                status = getattr(getattr(e, "response", None), "status_code", 0) or getattr(e, "status", 0)
+                if (status == 404 or "404" in msg) and idx + 1 < len(paths):
+                    continue
+                raise
+        raise last_err or RuntimeError("AnimeDekho fetch failed")
+
     async def get_series(self, slug: str) -> Series:
-        url_path = f"{cfg.series_path}/{slug}/"
+        series_paths = list(dict.fromkeys([f"{cfg.series_path}/{slug}/", f"/series-hindi/{slug}/"]))
         try:
-            html = await self._fetch_with_domain_fallback(url_path)
+            html, _ = await self._fetch_with_path_fallback(series_paths)
             series = parse_series_detail(html, slug)
         except Exception as e:
-            # V2 #7-#10: log 403 distinctly, then retry base slug on both domains.
+            # V2 #7-#10: log 403 distinctly, then retry base slug.
             log.warning("get_series 403/fetch failed for '%s' (%s)", slug, e)
             clean_s = re.sub(r'-(?:season-\d+|s\d+|part-\d+|cour-\d+|hindi|dubbed|subbed)$', '', slug)
             if clean_s != slug:
                 log.info("get_series failed for '%s', retrying base slug '%s'", slug, clean_s)
-                html = await self._fetch_with_domain_fallback(f"{cfg.series_path}/{clean_s}/")
+                clean_paths = list(dict.fromkeys([f"{cfg.series_path}/{clean_s}/", f"/series-hindi/{clean_s}/"]))
+                html, _ = await self._fetch_with_path_fallback(clean_paths)
                 series = parse_series_detail(html, clean_s)
             else:
                 raise e
@@ -381,7 +398,7 @@ class AnimeDekhoAPI:
                             for it in ep_list:
                                 ep_num = int(it.get("episode") or 0)
                                 ep_page_url = it.get("url", "")
-                                m_slug = re.search(r"/epi/([^/?#]+)/?", ep_page_url)
+                                m_slug = re.search(r"/(?:episode|epi)/([^/?#]+)/?", ep_page_url)
                                 it_slug = m_slug.group(1) if m_slug else f"{series.slug}-{s_num}x{ep_num}"
                                 ep_title = it.get("name") or it.get("label") or f"Episode {ep_num}"
                                 dgt_season.episodes.append(Episode(
@@ -413,14 +430,12 @@ class AnimeDekhoAPI:
         return series
 
     async def get_episode(self, ep_slug: str) -> Episode:
-        url_path = f"{cfg.episode_path}/{ep_slug}/"
-        base_used = cfg.base_url.rstrip("/")
+        ep_paths = list(dict.fromkeys([f"{cfg.episode_path}/{ep_slug}/", f"/epi/{ep_slug}/"]))
         try:
-            html = await self._fetch_with_domain_fallback(url_path)
+            html, url = await self._fetch_with_path_fallback(ep_paths)
         except Exception as e:
             log.warning("get_episode fetch failed for '%s' (%s)", ep_slug, e)
             raise
-        url = f"{base_used}{url_path}"
 
         # The site requires visiting a verification shortlink before
         # server data is shown. Extract and visit it, then re-fetch.
@@ -552,10 +567,9 @@ class AnimeDekhoAPI:
         return watch_data
 
     async def get_movie(self, slug: str) -> Movie:
-        url_path = f"{cfg.movies_path}/{slug}/"
-        url = f"{cfg.base_url}{url_path}"
+        movie_paths = list(dict.fromkeys([f"{cfg.movies_path}/{slug}/", f"/movie-hindi/{slug}/"]))
         try:
-            html = await self._fetch_with_domain_fallback(url_path)
+            html, url = await self._fetch_with_path_fallback(movie_paths)
         except Exception as e:
             log.warning("get_movie fetch failed for '%s' (%s)", slug, e)
             raise

@@ -440,6 +440,9 @@ def test_cf_bypass_client_solves_clearance_and_turnstile_without_cloudscraper(mo
             assert "import cloudscraper" not in content, f"Leftover cloudscraper import in {py_file}"
 
     clear_cookie_cache()
+    from config import Config
+    monkeypatch.setattr(Config, "CF_BYPASS_API_KEY", "cfb_test_key_123")
+    monkeypatch.setattr(Config, "CF_BYPASS_URL", "https://cf-bypass.go.altare.global/")
     monkeypatch.setenv("CF_BYPASS_API_KEY", "cfb_test_key_123")
     monkeypatch.setenv("CF_BYPASS_URL", "https://cf-bypass.go.altare.global/")
     assert get_cf_bypass_url() == "https://cf-bypass.go.altare.global"
@@ -490,5 +493,25 @@ def test_cf_bypass_client_solves_clearance_and_turnstile_without_cloudscraper(mo
     assert post_calls[0][0] == "https://cf-bypass.go.altare.global/solve/clearance/pass"
     assert post_calls[0][2]["X-Api-Key"] == "cfb_test_key_123"
     assert post_calls[1][0] == "https://cf-bypass.go.altare.global/solve/turnstile/pass"
+
+
+@pytest.mark.anyio
+async def test_get_episode_prefers_episode_path_and_never_hits_animedekho_app():
+    from api.client import api
+
+    ep_html = "<html><head><title>Overgeared Ep 1</title></head><body></body></html>"
+    seen_urls = []
+
+    async def fake_get(url, **kwargs):
+        seen_urls.append(url)
+        return ep_html
+
+    with patch("api.client.http_client.get", side_effect=fake_get):
+        ep = await api.get_episode("overgeared-1x1")
+
+    assert seen_urls == ["https://animedekho.tv/episode/overgeared-1x1/"]
+    assert all("animedekho.app" not in u for u in seen_urls)
+    assert ep.page_url == "https://animedekho.tv/episode/overgeared-1x1/"
+
 
 

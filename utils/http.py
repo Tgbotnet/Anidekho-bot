@@ -51,7 +51,6 @@ _MAX_CACHE_ENTRIES = 500
 # succeeds from here) instead of reporting honest fetch failures.
 _CLOUDFLARE_DOMAINS = (
     "animedekho.tv",
-    "animedekho.app",
     "animedrive.in",
     "link.animedrive.in",
     "animedrive.cc",

@@ -10,9 +10,9 @@ class SiteConfig:
     # (app now 301-redirects to tv; direct .tv avoids a hop + stale cert path).
     base_url: str = "https://animedekho.tv"
     ajax_url: str = "https://animedekho.tv/wp-admin/admin-ajax.php"
-    series_path: str = "/series-hindi"
-    movies_path: str = "/movie-hindi"
-    episode_path: str = "/epi"
+    series_path: str = "/series"
+    movies_path: str = "/movie"
+    episode_path: str = "/episode"
     embed_pattern: str = "https://animedekho.tv/?trdekho={server}&trid={post_id}&trtype=2"
     category_api: str = "https://animedekho.tv/wp-json/wp/v2/categories"
     # Optional fallback origin (animedekho.app DNS is dead; leave empty unless overridden).

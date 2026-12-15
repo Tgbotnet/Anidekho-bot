@@ -166,6 +166,16 @@ def _auth_headers(api_key: str) -> dict[str, str]:
     }
 
 
+def _safe_json(resp: requests.Response) -> dict[str, Any]:
+    if not resp.content:
+        return {}
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def solve_clearance_sync(url: str, *, timeout: int = 120, force: bool = False) -> dict[str, Any] | None:
     """Solve Cloudflare clearance for *url* via ``POST /solve/clearance/pass``."""
     api_key = get_cf_bypass_key()
@@ -196,8 +206,9 @@ def solve_clearance_sync(url: str, *, timeout: int = 120, force: bool = False) -
             if resp.status_code == 401:
                 log.warning("CF-Bypass API returned 401 Unauthorized — check CF_BYPASS_API_KEY in .env")
                 return None
-            data = resp.json() if resp.content else {}
-            if not isinstance(data, dict):
+            data = _safe_json(resp)
+            if not data:
+                log.warning("CF-Bypass clearance HTTP %d for %s", resp.status_code, url[:70])
                 return None
             cookies = data.get("cookies") if isinstance(data.get("cookies"), dict) else {}
             if data.get("cf_clearance") and "cf_clearance" not in cookies:
@@ -257,8 +268,8 @@ def solve_turnstile_sync(
         if resp.status_code == 401:
             log.warning("CF-Bypass API returned 401 Unauthorized — check CF_BYPASS_API_KEY in .env")
             return None
-        data = resp.json() if resp.content else {}
-        if isinstance(data, dict) and data.get("ok") and data.get("token"):
+        data = _safe_json(resp)
+        if data.get("ok") and data.get("token"):
             log.info("CF-Bypass solved Turnstile for %s (%.2fs)",
                      url[:60] or sitekey, float(data.get("elapsed") or 0.0))
             return str(data["token"])
