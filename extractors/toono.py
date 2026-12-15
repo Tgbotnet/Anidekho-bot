@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 import asyncio
+import base64
 import logging
 import re
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 import requests
 
@@ -51,12 +52,15 @@ class ToonoExtractor:
             results = []
             seen = set()
 
+            from extractors._base import is_sidebar_or_chrome
             for art in soup.find_all("article"):
+                if is_sidebar_or_chrome(art):
+                    continue
                 h = art.find(["h1", "h2", "h3", "h4", "h5", "header"])
                 a = art.find("a", href=True)
                 if not a:
                     continue
-                href = a["href"]
+                href = urljoin(self._base_url + "/", a["href"])
                 if ("/series/" not in href and "/movies/" not in href and "/movie/" not in href) or href in seen:
                     continue
                 seen.add(href)
@@ -81,6 +85,8 @@ class ToonoExtractor:
 
             if not results:
                 for a in soup.find_all("a", href=True):
+                    if is_sidebar_or_chrome(a):
+                        continue
                     href = a["href"]
                     if ("/series/" not in href and "/movie/" not in href) or href in seen:
                         continue
@@ -129,7 +135,7 @@ class ToonoExtractor:
                 a = art.find("a", href=True)
                 if not a:
                     continue
-                href = a["href"]
+                href = urljoin(self._base_url + "/", a["href"])
                 if ("/series/" not in href and "/movies/" not in href and "/movie/" not in href) or href in seen:
                     continue
                 seen.add(href)
@@ -182,12 +188,8 @@ class ToonoExtractor:
 
         # V3 #5: never blindly take search_results[0] — rank by confident
         # title match + strict season agreement, reject on weak match.
-        from utils.anime_match import is_confident_match, matches_season
-        ranked = [
-            r for r in search_results
-            if is_confident_match(anime_title, r.get("title", ""), r.get("url", ""))
-            and matches_season(r.get("title", ""), r.get("url", ""), season)
-        ]
+        from utils.anime_match import rank_series_candidates
+        ranked = rank_series_candidates(search_results, anime_title, season)
         if not ranked:
             log.info("TOONo: no confident S%d match for '%s' — rejecting", season, anime_title)
             return None
@@ -204,7 +206,7 @@ class ToonoExtractor:
             ep_url = None
             pat = re.compile(rf"[-_]{season}x0*{episode}/?", re.I)
             for a in soup.find_all("a", href=True):
-                href = a["href"]
+                href = urljoin(series_url, a["href"])
                 if pat.search(href) and ("/episode/" in href or "/epi/" in href):
                     ep_url = href
                     break
@@ -218,36 +220,55 @@ class ToonoExtractor:
                 return None
             soup_ep = BeautifulSoup(r_ep.text, "html.parser")
 
+            candidates: list[str] = []
             # Look for iframe (e.g. ?trembed=1&trid=... or player URL)
             for iframe in soup_ep.find_all("iframe"):
-                src = iframe.get("src", "")
+                src = (iframe.get("src") or iframe.get("data-src") or "").strip()
+                if not src or src.startswith("about:"):
+                    continue
+                src = urljoin(ep_url, src)
                 if "trembed" in src or "trid" in src:
-                    # Fetch embed iframe with referer
-                    r_ifr = s.get(src, headers={"Referer": ep_url}, timeout=10)
-                    if r_ifr.status_code == 200:
-                        soup_ifr = BeautifulSoup(r_ifr.text, "html.parser")
-                        inner_ifr = soup_ifr.find("iframe")
-                        if inner_ifr and inner_ifr.get("src"):
-                            player_url = inner_ifr["src"]
-                            return {
-                                "url": player_url,
-                                "quality": "Unknown",
-                                "requested_quality": quality_pref,
-                                "detected_quality": "Unknown",
-                                "verified_quality": "Unknown",
-                                "source": "TOONo",
-                                "poster": target_series.get("poster"),
-                            }
-                elif "embed" in src or "player" in src:
-                    return {
-                        "url": src,
-                        "quality": "Unknown",
-                        "requested_quality": quality_pref,
-                        "detected_quality": "Unknown",
-                        "verified_quality": "Unknown",
-                        "source": "TOONo",
-                        "poster": target_series.get("poster"),
-                    }
+                    try:
+                        r_ifr = s.get(src, headers={"Referer": ep_url}, timeout=10)
+                        if r_ifr.status_code == 200:
+                            soup_ifr = BeautifulSoup(r_ifr.text, "html.parser")
+                            inner_ifr = soup_ifr.find("iframe")
+                            if inner_ifr and (inner_ifr.get("src") or inner_ifr.get("data-src")):
+                                player_url = urljoin(src, (inner_ifr.get("src") or inner_ifr.get("data-src")).strip())
+                                candidates.append(player_url)
+                    except Exception:
+                        pass
+                elif "embed" in src or "player" in src or src.startswith("http"):
+                    candidates.append(src)
+
+            # Fallback: Toronites ul.bx-lst base64 data-src servers
+            ul = soup_ep.find("ul", class_="bx-lst")
+            if ul:
+                for a_srv in ul.find_all("a"):
+                    ds = (a_srv.get("data-src") or "").strip()
+                    if not ds:
+                        continue
+                    try:
+                        padded = ds + "=" * (-len(ds) % 4)
+                        decoded = urljoin(ep_url, base64.b64decode(padded).decode("utf-8", errors="ignore").strip())
+                        if decoded.startswith("http"):
+                            candidates.append(decoded)
+                    except Exception:
+                        pass
+
+            # Dedupe while preserving order
+            uniq_cands = list(dict.fromkeys(c for c in candidates if c))
+            if uniq_cands:
+                return {
+                    "url": uniq_cands[0],
+                    "quality": "Unknown",
+                    "requested_quality": quality_pref,
+                    "detected_quality": "Unknown",
+                    "verified_quality": "Unknown",
+                    "source": "TOONo",
+                    "poster": target_series.get("poster"),
+                    "alternates": uniq_cands[1:],
+                }
         except Exception as e:
             log.warning("TOONo resolve error: %s", e)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 import requests
 
@@ -132,8 +132,9 @@ class ToonWorld4AllExtractor:
                 re.compile(rf"(?:ep|episode)\s*0*{episode}\b", re.I),
             ]
 
+            fallback_res: dict | None = None
             for a in content.find_all("a", href=True):
-                href = a["href"]
+                href = urljoin(post_url, a["href"].strip())
                 txt = a.get_text(" ", strip=True).lower()
                 if not any(pat.search(href) or pat.search(txt) for pat in ep_patterns):
                     continue
@@ -142,12 +143,12 @@ class ToonWorld4AllExtractor:
                 detected_q = "Unknown"
                 alternates: list[str] = []
                 size_mb = None
+                unpacked_ok = False
 
                 # Unpack archive.toonworld4all episode page via window.__PROPS__
                 if "archive.toonworld4all" in href or "redirect" in href:
                     try:
                         import json
-                        from urllib.parse import urljoin
                         from utils.anime_match import normalize_quality, parse_size_mb, qualities_match
 
                         r_arch = s.get(href, headers={"Referer": post_url}, timeout=12)
@@ -208,12 +209,13 @@ class ToonWorld4AllExtractor:
                             if extracted_urls:
                                 resolved_url = extracted_urls[0]
                                 alternates = extracted_urls[1:]
+                                unpacked_ok = True
                                 log.info("ToonWorld4All: Extracted %d mirror(s) [%s]: %s",
                                          len(extracted_urls), detected_q, resolved_url[:80])
                     except Exception as arch_err:
                         log.warning("ToonWorld4All archive unpack note: %s", arch_err)
 
-                return {
+                candidate_res = {
                     "url": resolved_url,
                     "quality": detected_q,
                     "requested_quality": quality_pref,
@@ -224,6 +226,13 @@ class ToonWorld4AllExtractor:
                     "poster": target_post.get("poster"),
                     "alternates": alternates,
                 }
+                if unpacked_ok or ("archive.toonworld4all" not in resolved_url and "redirect" not in resolved_url):
+                    return candidate_res
+                if fallback_res is None:
+                    fallback_res = candidate_res
+
+            if fallback_res is not None:
+                return fallback_res
         except Exception as e:
             log.warning("ToonWorld4All resolve error for %s: %s", post_url, e)
 

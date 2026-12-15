@@ -31,6 +31,8 @@ _SHORTENER_DOMAINS: dict[str, str] = {
     "gplinks.in": "gplinks",
     "gplink.in": "gplinks",
     "gplinks.com": "gplinks",
+    "gplinks.me": "gplinks",
+    "gplink.site": "gplinks",
     "vshort.in": "vshort",
     "vshort.me": "vshort",
     "vshort.xyz": "vshort",
@@ -38,24 +40,37 @@ _SHORTENER_DOMAINS: dict[str, str] = {
     "cuty.io": "cuty",
     "cutt.ly": "cuty",
     "cuty.me": "cuty",
+    "cuty.in": "cuty",
     "droplink.co": "droplink",
     "droplink.net": "droplink",
+    "droplink.in": "droplink",
     "shrinkme.io": "shrinkme",
     "shrinkme.net": "shrinkme",
     "shrinke.me": "shrinkme",
     "shrinkme.click": "shrinkme",
     "shrinkme.cc": "shrinkme",
     "shrinkme.vip": "shrinkme",
+    "shrinkme.site": "shrinkme",
+    "mrproblogger.com": "shrinkme",
     "shareus.io": "shareus",
     "shareus.in": "shareus",
+    "shareus.top": "shareus",
     "ouo.io": "ouo",
     "ouo.press": "ouo",
     "exe.io": "exe",
     "exey.io": "exe",
     "exe.app": "exe",
+    "exeo.app": "exe",
     "filepress.site": "filepress",
     "filepress.store": "filepress",
     "codedew.com": "codedew",
+    "shrinkearn.com": "droplink",
+    "arolinks.com": "droplink",
+    "v2links.com": "droplink",
+    "tnshort.net": "droplink",
+    "modijiurl.com": "droplink",
+    "adrinolinks.in": "droplink",
+    "clk.sh": "droplink",
 }
 
 _AD_AND_TRACKING_DOMAINS = {
@@ -118,6 +133,7 @@ def is_valid_media_destination(url: str) -> bool:
             or "fpgo.xyz" in host
             or "filepress." in host
             or "gdflix." in host
+            or "gdflink." in host
             or "gdtot." in host
             or "mega.nz" in host
         ):
@@ -125,8 +141,10 @@ def is_valid_media_destination(url: str) -> bool:
         if "drive.google.com" in host and ("/file/" in path or "/drive/" in path):
             return False
 
-        # Cannot be an intermediate HubCloud drive landing page
+        # Cannot be an intermediate HubCloud / HubDrive landing page
         if ("hubcloud" in host or "gamerxyt" in host) and ("/drive/" in path or "hubcloud.php" in path):
+            return False
+        if "hubdrive." in host and ("/file/" in path or "/drive/" in path):
             return False
 
         # If it's a known embed host or has /embed/ or ?trembed=,
@@ -245,7 +263,12 @@ async def detect_and_bypass(url: str, *, http_client=None) -> str:
     If *url* is a known shortener or redirector, bypass it and return the destination.
     Otherwise return *url* unchanged. Safe to call on any URL.
     """
-    if is_shortener(url) or "redirect" in url.lower():
+    if not url:
+        return url
+    low = url.lower()
+    if re.search(r"\.(?:m3u8|mp4|mkv|webm|mpd)(?:[?#]|$)", low) and not is_shortener(url):
+        return url
+    if is_shortener(url) or "redirect" in low:
         resolved = await bypass_shortener(url, http_client=http_client)
         if resolved:
             log.info("Bypassed: %s → %s", url[:60], resolved[:60])
@@ -1019,7 +1042,7 @@ async def _bypass_adlinkfly(url: str, http_client, handler_name: str) -> str | N
 
     for extractor in (_extract_meta_refresh, _extract_atob, _extract_js_redirect, _extract_encoded_var, _extract_data_attributes):
         dest = extractor(html)
-        if dest and is_valid_media_destination(dest):
+        if dest and (is_valid_media_destination(dest) or is_shortener(dest)):
             return dest
 
     forms = re.finditer(
@@ -1321,7 +1344,7 @@ async def _bypass_codedew(url: str, http_client) -> str | None:
         import asyncio
         from utils.proxy import create_scraper
         from bs4 import BeautifulSoup
-        s = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+        s = create_scraper()
 
         loop = asyncio.get_running_loop()
 
@@ -1331,21 +1354,26 @@ async def _bypass_codedew(url: str, http_client) -> str | None:
                 return None
             soup = BeautifulSoup(r.text, "html.parser")
             btn = soup.find(id="goBtn")
-            if not btn or not btn.get("data-href"):
+            step2_href = (btn.get("data-href") or btn.get("href")) if btn else None
+            if not step2_href:
                 return None
 
-            step2_href = btn.get("data-href")
             step2_url = urljoin(url, step2_href)
             r2 = s.get(step2_url, headers={"Referer": url}, timeout=12)
             if r2.status_code != 200:
                 return None
             soup2 = BeautifulSoup(r2.text, "html.parser")
             btn2 = soup2.find(id="goBtn")
-            if btn2 and btn2.get("data-href"):
-                dest = btn2.get("data-href")
-                if dest.startswith("http"):
+            if btn2:
+                dest = (btn2.get("data-href") or btn2.get("href") or "").strip()
+                if dest:
+                    if dest.startswith("http"):
+                        return dest
+                    return urljoin(step2_url, dest)
+            for extractor in (_extract_js_redirect, _extract_atob):
+                dest = extractor(r2.text)
+                if dest:
                     return dest
-                return urljoin(step2_url, dest)
             return None
 
         dest = await loop.run_in_executor(None, _sync_bypass)

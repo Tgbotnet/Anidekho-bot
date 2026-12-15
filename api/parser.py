@@ -16,6 +16,13 @@ from utils.anilist import is_valid_poster_url
 
 def _base_url() -> str:
     try:
+        from extractors.domains import cached_origins
+        live = cached_origins().get("animedekho")
+        if live:
+            return live.rstrip("/")
+    except Exception:
+        pass
+    try:
         from config.settings import settings
         return settings.site.base_url.rstrip("/")
     except Exception:
@@ -120,8 +127,11 @@ def parse_listing_page(html: str, url_re: re.Pattern, content_type: str) -> Pagi
             if is_valid_poster_url(p_url):
                 poster = p_url
 
+        href = a["href"].strip()
+        if not href.startswith("http") and href.startswith("/"):
+            href = f"{_base_url()}{href}"
         items.append(SearchResult(
-            title=title, slug=slug, url=a["href"],
+            title=title, slug=slug, url=href,
             content_type=content_type, poster=poster,
         ))
 
@@ -249,7 +259,8 @@ def _extract_bx_servers(soup: BeautifulSoup, post_id: int, base: str | None = No
             if not data_src:
                 continue
             try:
-                decoded = base64.b64decode(data_src).decode("utf-8")
+                padded = data_src.strip() + "=" * (-len(data_src.strip()) % 4)
+                decoded = base64.b64decode(padded).decode("utf-8", errors="ignore")
                 srv_match = RE_TRDEKHO.search(decoded)
                 if srv_match:
                     srv_id = int(srv_match.group(1))

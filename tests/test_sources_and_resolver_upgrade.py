@@ -1,0 +1,396 @@
+"""Unit tests for upgraded source APIs, CF-Bypass, domain resolver, player resolvers, and MultiSource failover."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+
+def test_cf_bypass_caches_and_applies_user_agent(monkeypatch):
+    import requests
+    from utils.cf_bypass import (
+        CFBypassSession,
+        clear_cookie_cache,
+        get_cached_clearance,
+    )
+
+    clear_cookie_cache()
+    monkeypatch.setenv("CF_BYPASS_API_KEY", "cfb_key_test")
+
+    challenge_resp = SimpleNamespace(
+        status_code=403,
+        url="https://cf.example/watch",
+        text="<html><title>Just a moment...</title><div class='cf-browser-verification'></div></html>",
+        headers={"cf-mitigated": "challenge"},
+    )
+    ok_resp = SimpleNamespace(
+        status_code=200,
+        url="https://cf.example/watch",
+        text="<html>Solved</html>",
+        headers={},
+    )
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return SimpleNamespace(
+            status_code=200,
+            content=b"{}",
+            json=lambda: {
+                "ok": True,
+                "solved": True,
+                "cookies": {"cf_clearance": "tok_ua_1"},
+                "user_agent": "Mozilla/5.0 SolvedCustomUA/136.0",
+                "elapsed": 0.8,
+            },
+        )
+
+    sess = CFBypassSession()
+    with (
+        patch.object(requests.Session, "request", side_effect=[challenge_resp, ok_resp]),
+        patch("utils.cf_bypass.requests.post", side_effect=fake_post),
+    ):
+        resp = sess.get("https://cf.example/watch")
+        assert resp.status_code == 200
+        assert sess.headers["User-Agent"] == "Mozilla/5.0 SolvedCustomUA/136.0"
+        cookies, ua = get_cached_clearance("https://cf.example/other")
+        assert cookies == {"cf_clearance": "tok_ua_1"}
+        assert ua == "Mozilla/5.0 SolvedCustomUA/136.0"
+
+
+def test_http_client_hostname_matching_and_cached_origins():
+    from utils.http import HTTPClient
+    from extractors import domains
+
+    domains.reset_cache()
+    client = HTTPClient()
+    # Query param must not trigger CF domain match
+    assert not client._is_cloudflare_domain("https://example.org/?next=animedekho.tv")
+    assert client._is_cloudflare_domain("https://animedekho.tv/episode/1")
+
+    # Dynamically resolved origin is automatically recognized
+    domains._store("custom", "https://newmirror.example", 60.0)
+    try:
+        assert client._is_cloudflare_domain("https://newmirror.example/page")
+    finally:
+        domains.reset_cache()
+
+
+@pytest.mark.anyio
+async def test_domains_resolve_base_async_cf_fallback():
+    from extractors import domains
+
+    domains.reset_cache()
+
+    class _FakeResp:
+        def __init__(self, status, url, text, headers=None):
+            self.status = status
+            self.url = url
+            self._text = text
+            self.headers = headers or {}
+
+        async def text(self, errors="ignore"):
+            return self._text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _FakeSess:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, url, **kwargs):
+            return _FakeResp(
+                403,
+                url,
+                "<html><title>Just a moment...</title></html>",
+                {"cf-mitigated": "challenge"},
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    fake_scraper = MagicMock()
+    fake_scraper.get = MagicMock(
+        return_value=SimpleNamespace(
+            status_code=200,
+            url="https://moved.example/",
+            text="<html><title>Anime Site</title></html>",
+        )
+    )
+
+    with (
+        patch("aiohttp.ClientSession", _FakeSess),
+        patch("utils.proxy.create_scraper", return_value=fake_scraper),
+    ):
+        origin = await domains.resolve_base_async("testcf", candidates=["https://old.example"])
+        assert origin == "https://moved.example"
+    domains.reset_cache()
+
+
+@pytest.mark.anyio
+async def test_api_resolve_server_direct_relative_and_fallback():
+    from api.client import AnimeDekhoAPI
+    from api.models import VideoServer
+
+    api = AnimeDekhoAPI()
+
+    # 1. Direct stream short-circuits
+    srv_direct = VideoServer(name="Direct", server_id=1, proxy_url="https://cdn.example/video.m3u8")
+    await api.resolve_server(srv_direct)
+    assert srv_direct.direct_url == "https://cdn.example/video.m3u8"
+    assert srv_direct.video_type == "m3u8"
+
+    # 2. External player URL from DGT Watch API short-circuits without crashing on GET
+    srv_ext = VideoServer(name="VidStream", server_id=2, proxy_url="https://ravok.buzz/video/abc123")
+    with patch("api.client.http_client.get_with_redirects", side_effect=AssertionError("should not fetch")):
+        await api.resolve_server(srv_ext)
+    assert srv_ext.player_url == "https://ravok.buzz/video/abc123"
+
+    # 3. Relative iframe + fallback_url when primary fails
+    srv_fb = VideoServer(
+        name="Multi",
+        server_id=3,
+        proxy_url="https://animedekho.tv/?trdekho=1&trid=99&trtype=2",
+        fallback_url="https://animedekho.tv/download.php?url=xyz",
+    )
+
+    async def fake_redir(url, **kwargs):
+        if "trdekho" in url:
+            raise RuntimeError("primary failed")
+        return url, '<html><iframe src="/embed/99/1"></iframe></html>'
+
+    with patch("api.client.http_client.get_with_redirects", side_effect=fake_redir):
+        await api.resolve_server(srv_fb)
+    assert srv_fb.player_url == "https://animedekho.tv/embed/99/1"
+
+
+@pytest.mark.anyio
+async def test_api_get_movie_gated_watch_uses_movie_url_without_attribute_error():
+    from api.client import AnimeDekhoAPI
+
+    api = AnimeDekhoAPI()
+    movie_html = """
+    <html>
+      <head><title>Your Name | AnimeDekho</title></head>
+      <body><div id="dgt-title" data-series="777"></div></body>
+    </html>
+    """
+    gated_watch = {"gated": True, "sources": []}
+    unlocked_watch = {
+        "gated": False,
+        "sources": [{"id": 1, "server": "VidStream", "embed": "https://ravok.buzz/video/mov1"}],
+    }
+
+    with (
+        patch.object(api, "_fetch_with_path_fallback", AsyncMock(return_value=(movie_html, "https://animedekho.tv/movie/your-name/"))),
+        patch.object(api, "_fetch_watch_data", AsyncMock(return_value=gated_watch)),
+        patch("api.client._unlock_gated_watch", AsyncMock(return_value=unlocked_watch)) as mock_unlock,
+        patch("utils.anilist.resolve_best_poster", AsyncMock(return_value=None)),
+    ):
+        movie = await api.get_movie("your-name")
+    mock_unlock.assert_awaited_once()
+    assert len(movie.servers) == 1
+    assert movie.servers[0].proxy_url == "https://ravok.buzz/video/mov1"
+
+
+def test_unpack_packed_js_handles_escaped_quotes_and_nested():
+    from extractors.resolver import _unpack_packed_js
+
+    # Escaped single quote inside payload
+    inner_packed = (
+        "eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p;}"
+        "('0 1=\\'2://3.4/5.6\\';',7,7,'var|file|https|cdn|test|master|m3u8'.split('|'),0,{}))"
+    )
+    out = _unpack_packed_js(inner_packed)
+    assert out is not None
+    assert "https://cdn.test/master.m3u8" in out
+
+
+def test_scan_for_stream_handles_json_slashes_hls4_and_atob():
+    import base64
+    from extractors.resolver import _scan_for_stream
+
+    res1 = _scan_for_stream(r'var links = {"hls4": "https:\/\/cdn.example\/hls\/master.m3u8?tok=1"};')
+    assert res1 is not None
+    assert res1["url"] == "https://cdn.example/hls/master.m3u8?tok=1"
+    assert res1["type"] == "m3u8"
+
+    b64_url = base64.b64encode(b"https://stream.example/video/1080p.mp4").decode()
+    res2 = _scan_for_stream(f"<script>var u = atob('{b64_url}');</script>")
+    assert res2 is not None
+    assert res2["url"] == "https://stream.example/video/1080p.mp4"
+    assert res2["type"] == "mp4"
+
+
+@pytest.mark.anyio
+async def test_resolver_dood_streamtape_pixeldrain_and_vidmoly():
+    from extractors.resolver import resolve_player_url
+
+    # 1. Pixeldrain direct conversion
+    pd = await resolve_player_url("https://pixeldrain.com/u/AbCdEf12")
+    assert pd is not None
+    assert pd["url"] == "https://pixeldrain.com/api/file/AbCdEf12"
+
+    # 2. Dood /pass_md5/ resolver
+    dood_html = """
+    <script>
+      $.get('/pass_md5/12345-abc/tok999', function(data){});
+      var x = "?token=tok999&expiry=";
+    </script>
+    """
+    with (
+        patch("extractors.resolver.http_client.get_with_redirects", AsyncMock(return_value=("https://dood.yt/e/xyz", dood_html))),
+        patch("extractors.resolver.http_client.get_no_cache", AsyncMock(return_value="https://cdn-dood.example/media/")),
+    ):
+        dood_res = await resolve_player_url("https://dood.yt/e/xyz")
+    assert dood_res is not None
+    assert dood_res["url"].startswith("https://cdn-dood.example/media/")
+    assert "token=tok999" in dood_res["url"]
+
+    # 3. Streamtape substring(N) resolver
+    st_html = """
+    <script>
+      document.getElementById('norobotlink').innerHTML = '//streamtape.com/get_video?id=123' + ('XYZ&expires=999&token=abc').substring(3);
+    </script>
+    """
+    with patch("extractors.resolver.http_client.get", AsyncMock(return_value=st_html)):
+        st_res = await resolve_player_url("https://streamtape.com/e/123")
+    assert st_res is not None
+    assert st_res["url"] == "https://streamtape.com/get_video?id=123&expires=999&token=abc"
+
+    # 4. Vidmoly resolver with referer
+    vm_html = '<script>sources: [{file: "https://vm-cdn.example/master.m3u8"}]</script>'
+    with (
+        patch("extractors.resolver.http_client.get", AsyncMock(return_value=vm_html)),
+        patch("extractors.resolver.get_m3u8_qualities", AsyncMock(return_value=[])),
+    ):
+        vm_res = await resolve_player_url("https://vidmoly.to/embed-abc.html")
+    assert vm_res is not None
+    assert vm_res["url"] == "https://vm-cdn.example/master.m3u8"
+    assert vm_res["referer"] == "https://vidmoly.to/"
+
+
+def test_hubcloud_js_redirect_and_drive_fallback():
+    from extractors.animedrive import animedrive
+
+    def fake_get(url, **kwargs):
+        if "/video/abc" in url:
+            return SimpleNamespace(status_code=404, url=url, text="")
+        if "/drive/abc" in url:
+            return SimpleNamespace(
+                status_code=200,
+                url="https://hubcloud.one/drive/abc",
+                text="<script>var url = 'https://gamerxyt.com/hubcloud.php?host=s1';</script>",
+            )
+        if "hubcloud.php" in url:
+            return SimpleNamespace(
+                status_code=200,
+                url=url,
+                text='<a href="https://pub-123.r2.dev/ep1.mkv">Download</a>',
+            )
+        return SimpleNamespace(status_code=404, url=url, text="")
+
+    fake_sess = MagicMock()
+    fake_sess.get = MagicMock(side_effect=fake_get)
+    stream = animedrive._resolve_hubcloud(fake_sess, "https://hubcloud.one/video/abc")
+    assert stream == "https://pub-123.r2.dev/ep1.mkv"
+
+
+@pytest.mark.anyio
+async def test_multisource_fails_over_across_alternates():
+    from extractors import reliability as rel
+    from extractors.multisource import MultiSourceManager
+
+    rel.reset()
+    msm = MultiSourceManager()
+
+    class MockExtractor:
+        async def resolve_episode(self, *args, **kwargs):
+            return {
+                "url": "https://hubcloud.one/drive/dead1",
+                "alternates": ["https://vidmoly.to/embed-good2.html"],
+                "quality": "1080p",
+                "poster": "https://example.com/p.jpg",
+            }
+
+    def fake_hubcloud(scraper, url):
+        return None  # dead1 fails HubCloud
+
+    with (
+        patch("extractors.animedrive.animedrive._resolve_hubcloud", side_effect=fake_hubcloud),
+        patch(
+            "extractors.multisource.resolve_player_url",
+            AsyncMock(return_value={
+                "url": "https://cdn.example/good2.mp4",
+                "type": "mp4",
+                "quality": "1080p",
+                "referer": "https://vidmoly.to/",
+            }),
+        ),
+    ):
+        entry, diag, kind = await msm._resolve_one_source(
+            "MockSrc", MockExtractor(), "Solo Leveling", 1, 1, "1080p", "1080p"
+        )
+
+    assert kind == "exact"
+    assert entry is not None
+    assert entry["url"] == "https://cdn.example/good2.mp4"
+    assert entry["referer"] == "https://vidmoly.to/"
+    assert rel.is_url_parked("https://hubcloud.one/drive/dead1")
+    rel.reset()
+
+
+@pytest.mark.anyio
+async def test_bypass_dispatches_4khdhub_and_animedrive():
+    from extractors import bypass as bp
+
+    html_4k = (
+        "<html><head><title>Solo Leveling | 4KHDHub</title></head><body>"
+        "<div class='content'>"
+        + ("<!-- padding -->" * 20)
+        + """
+      <div class="episode-download-item">
+        <div class="episode-file-title">Solo.Leveling.S01E01.1080p.WEB-DL.H.264</div>
+        <div class="episode-file-info">1.4 GB</div>
+        <a href="https://hubcloud.one/drive/xyz">HubCloud</a>
+      </div>
+    </div></body></html>
+    """
+    )
+    with (
+        patch.object(bp, "_fetch_public", AsyncMock(return_value=("https://4khdhub.one/solo-leveling-series-1/", html_4k))),
+        patch("extractors.animedrive.animedrive._resolve_hubcloud", return_value="https://storage.googleapis.com/bucket/solo.mkv"),
+    ):
+        res = await bp.resolve_bypass_url("https://4khdhub.one/solo-leveling-series-1/")
+
+    assert res["ok"] is True
+    assert res["source"] == "4KHDHub"
+    assert res["media_links"][0]["url"] == "https://storage.googleapis.com/bucket/solo.mkv"
+    assert res["media_links"][0]["quality"] == "1080p"
+
+    import base64
+    rev_url = base64.b64encode("https://hubcloud.one/drive/ad1"[::-1].encode()).decode()
+    html_ad = (
+        "<html><head><title>Solo Leveling S01E01 | AnimeDrive</title></head><body>"
+        + ("<!-- padding -->" * 25)
+        + f'<a href="https://animedrive.in/dl/{rev_url}">1080p HubCloud</a>'
+        + "</body></html>"
+    )
+    with (
+        patch.object(bp, "_fetch_public", AsyncMock(return_value=("https://animedrive.in/solo-leveling-s1/", html_ad))),
+        patch("extractors.animedrive.animedrive._resolve_hubcloud", return_value="https://storage.googleapis.com/bucket/solo_ad.mkv"),
+    ):
+        res_ad = await bp.resolve_bypass_url("https://animedrive.in/solo-leveling-s1/")
+
+    assert res_ad["ok"] is True
+    assert res_ad["source"] == "AnimeDrive"
+    assert res_ad["media_links"][0]["url"] == "https://storage.googleapis.com/bucket/solo_ad.mkv"
+    assert res_ad["media_links"][0]["quality"] == "1080p"

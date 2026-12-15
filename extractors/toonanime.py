@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 import time
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 import requests
 
@@ -256,32 +256,13 @@ class ToonAnimeExtractor:
 
         s = _get_scraper()
 
-        # V3 #5: confident match only — rank + require confident overlap
-        # and strict season agreement (no first-result guess).
-        from utils.anime_match import is_confident_match, matches_season
-
-        def _score(title: str) -> int:
-            q_toks = set(re.sub(r"[^a-z0-9 ]", " ", anime_title.lower()).split())
-            t_toks = set(re.sub(r"[^a-z0-9 ]", " ", (title or "").lower()).split())
-            stop = {"season", "hindi", "dubbed", "multi", "audio", "the", "a", "an"}
-            q_toks -= stop
-            t_toks -= stop
-            overlap = len(q_toks & t_toks)
-            bonus = 2 if str(season) in (title or "") else 0
-            return overlap * 10 + bonus - abs(len(t_toks) - len(q_toks))
-
-        ranked = sorted(search_results, key=lambda r: _score(r.get("title", "")), reverse=True)
-        # Reject clearly wrong anime (no token overlap at all).
-        best = ranked[0]
-        if _score(best.get("title", "")) <= 0 or not is_confident_match(
-            anime_title, best.get("title", ""), best.get("url", "")
-        ):
-            log.info("ToonAnime: no confident series match for '%s' — rejecting", anime_title)
+        # Confident match + ranking (series over movie + strict season agreement).
+        from utils.anime_match import rank_series_candidates
+        ranked = rank_series_candidates(search_results, anime_title, season)
+        if not ranked:
+            log.info("ToonAnime: no confident S%d match for '%s' — rejecting", season, anime_title)
             return None
-        if not matches_season(best.get("title", ""), best.get("url", ""), season):
-            log.info("ToonAnime: season %d mismatch for '%s' — rejecting", season, anime_title)
-            return None
-        target_series = best
+        target_series = ranked[0]
         series_url = target_series["url"]
 
         try:
@@ -349,9 +330,10 @@ class ToonAnimeExtractor:
             scored: list[tuple[int, str, str]] = []
 
             for iframe in soup_ep.find_all("iframe"):
-                src = (iframe.get("src") or "").strip()
-                if not src or src.startswith("about:") or len(src) < 10:
+                raw_src = (iframe.get("src") or iframe.get("data-src") or "").strip()
+                if not raw_src or raw_src.startswith("about:") or len(raw_src) < 10:
                     continue
+                src = urljoin(ep_url, raw_src)
                 parent_txt = (iframe.parent.get_text(" ", strip=True) if iframe.parent else "")[:200]
                 det = _detect_quality(src, parent_txt) or "Unknown"
                 if is_4k_req:
@@ -366,11 +348,11 @@ class ToonAnimeExtractor:
                 scored.append((score, src, det))
 
             for a in soup_ep.find_all("a", href=True):
-                href = (a["href"] or "").strip()
+                href = urljoin(ep_url, (a["href"] or "").strip())
                 if not href.startswith("http"):
                     continue
                 low = href.lower()
-                if not any(x in low for x in ("drive.google", "mega.nz", "mediafire", "streamwish", "hubcloud", ".mp4", ".mkv", ".m3u8")):
+                if not any(x in low for x in ("drive.google", "mega.nz", "mediafire", "streamwish", "hubcloud", "pixeldrain", ".mp4", ".mkv", ".m3u8")):
                     continue
                 label = a.get_text(" ", strip=True)[:200]
                 det = _detect_quality(href, label) or "Unknown"
@@ -381,7 +363,7 @@ class ToonAnimeExtractor:
                     continue
                 score = 10
                 # Direct files outrank generic embeds on ties
-                if any(x in low for x in (".mp4", ".mkv", ".m3u8", "drive.google")):
+                if any(x in low for x in (".mp4", ".mkv", ".m3u8", "drive.google", "pixeldrain")):
                     score += 1
                 scored.append((score, href, det))
 
@@ -393,7 +375,8 @@ class ToonAnimeExtractor:
             final_q = "4K" if is_4k_req else best_q
             log.info("ToonAnime: %d exact candidate(s), picked %s [%s] score=%d for '%s' S%dE%d",
                      len(scored), best_url[:80], best_q, best_score, anime_title, season, episode)
-            return {
+            alts = list(dict.fromkeys(u for _, u, _ in scored[1:] if u != best_url))
+            res_dict = {
                 "url": best_url,
                 "quality": final_q,
                 "requested_quality": quality_pref,
@@ -402,6 +385,9 @@ class ToonAnimeExtractor:
                 "source": "ToonAnime",
                 "poster": target_series.get("poster"),
             }
+            if alts:
+                res_dict["alternates"] = alts
+            return res_dict
         except Exception as e:
             log.warning("ToonAnime resolve error for '%s' S%dE%d: %s", anime_title, season, episode, e)
 

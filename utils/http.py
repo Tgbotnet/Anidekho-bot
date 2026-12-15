@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 import requests
@@ -50,28 +50,47 @@ _MAX_CACHE_ENTRIES = 500
 # plain aiohttp from datacenter IPs — route them via cloudscraper (which
 # succeeds from here) instead of reporting honest fetch failures.
 _CLOUDFLARE_DOMAINS = (
-    "animedekho.tv",
-    "animedrive.in",
-    "link.animedrive.in",
-    "animedrive.cc",
-    "animedrive.me",
-    "link.animedrive.me",
+    "animedekho.",
+    "animedrive.",
     "hubcloud.",
+    "hubdrive.",
     "gamerxyt.",
+    "gdflix.",
+    "gdflink.",
     "codedew.com",
     "4khdhub.",
     "toonflix.in",
     "drive.toonflix.in",
     "files.toonflix.in",
-    "animedubhindi.link",
-    "adhlinks.com",
-    "toonworld4all.me",
-    "archive.toonworld4all.me",
+    "animedubhindi.",
+    "adhlinks.",
+    "toonworld4all.",
     "toonanime.",
+    "toonanimes.",
     "rareanimes.",
     "deadtoons.",
-    "toono.app",
+    "deadbase.host",
+    "toono.",
+    "greenmotors.",
+    "streamwish.",
+    "filemoon.",
+    "filelions.",
+    "vidhide.",
+    "vidmoly.",
+    "ravok.",
+    "zephyrflick.",
+    "vshort.",
+    "gplinks.",
+    "shrinkme.",
+    "mrproblogger.",
+    "cuty.",
+    "exe.",
+    "ouo.",
+    "shareus.",
 )
+
+# Hosts discovered at runtime to serve Cloudflare interstitials
+_runtime_cf_hosts: set[str] = set()
 
 
 # ── Cache entry ────────────────────────────────────────────────────────
@@ -194,14 +213,32 @@ class HTTPClient:
         """Build a deterministic cache key."""
         parts = [method.upper(), url]
         if "headers" in kwargs:
-            parts.append(json.dumps(kwargs["headers"], sort_keys=True))
+            parts.append(json.dumps(kwargs["headers"], sort_keys=True, default=str))
         if "data" in kwargs:
-            parts.append(json.dumps(kwargs["data"], sort_keys=True))
+            parts.append(json.dumps(kwargs["data"], sort_keys=True, default=str))
         return "|".join(parts)
 
     def _is_cloudflare_domain(self, url: str) -> bool:
-        """Check if URL belongs to a Cloudflare-protected domain."""
-        return any(domain in url for domain in _CLOUDFLARE_DOMAINS)
+        """Check if URL's host belongs to a Cloudflare-protected domain."""
+        try:
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        if not host:
+            return any(domain in url for domain in _CLOUDFLARE_DOMAINS)
+        if host in _runtime_cf_hosts:
+            return True
+        if any(domain in host for domain in _CLOUDFLARE_DOMAINS):
+            return True
+        try:
+            from extractors.domains import cached_origins
+            for origin in cached_origins().values():
+                chost = (urlparse(origin).hostname or "").lower()
+                if chost and (host == chost or host.endswith("." + chost)):
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _get_cached(self, key: str) -> Any | None:
         entry = self._cache.get(key)
@@ -379,12 +416,36 @@ class HTTPClient:
                     async with session.post(
                         url, data=data, headers=merged_headers, **request_kwargs
                     ) as resp:
+                        status = getattr(resp, "status", None)
+                        if isinstance(status, int) and status in (403, 429, 503):
+                            body = await resp.text(errors="ignore")
+                            from utils.cf_bypass import is_cloudflare_challenge, is_cf_bypass_configured
+                            if is_cloudflare_challenge(status, body, getattr(resp, "headers", None)) and is_cf_bypass_configured():
+                                host = (urlparse(url).hostname or "").lower()
+                                if host:
+                                    _runtime_cf_hosts.add(host)
+                                return await self._cloudscraper_request(
+                                    method, url, headers=headers, data=data,
+                                    ttl=ttl, no_cache=no_cache, cache_key=cache_key,
+                                )
                         resp.raise_for_status()
                         text = await resp.text()
                 else:
                     async with session.get(
                         url, headers=merged_headers, **request_kwargs
                     ) as resp:
+                        status = getattr(resp, "status", None)
+                        if isinstance(status, int) and status in (403, 429, 503):
+                            body = await resp.text(errors="ignore")
+                            from utils.cf_bypass import is_cloudflare_challenge, is_cf_bypass_configured
+                            if is_cloudflare_challenge(status, body, getattr(resp, "headers", None)) and is_cf_bypass_configured():
+                                host = (urlparse(url).hostname or "").lower()
+                                if host:
+                                    _runtime_cf_hosts.add(host)
+                                return await self._cloudscraper_request(
+                                    method, url, headers=headers, data=data,
+                                    ttl=ttl, no_cache=no_cache, cache_key=cache_key,
+                                )
                         resp.raise_for_status()
                         text = await resp.text()
 

@@ -52,8 +52,8 @@ _CF_CHALLENGE_MARKERS = (
 )
 
 _CACHE_LOCK = threading.Lock()
-# origin -> (expires_at, cookies_dict)
-_COOKIE_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+# origin -> (expires_at, cookies_dict, user_agent)
+_COOKIE_CACHE: dict[str, tuple[float, dict[str, str], str]] = {}
 _ORIGIN_LOCKS: dict[str, threading.Lock] = {}
 
 
@@ -123,12 +123,31 @@ def get_cached_cookies(url: str) -> dict[str, str]:
     return {}
 
 
-def store_cached_cookies(url: str, cookies: dict[str, str], ttl: float = _COOKIE_TTL_SECS) -> None:
+def get_cached_clearance(url: str) -> tuple[dict[str, str], str]:
+    """Return ``(cookies, user_agent)`` cached for *url*'s origin."""
+    origin = _origin_of(url)
+    if not origin:
+        return {}, ""
+    with _CACHE_LOCK:
+        ent = _COOKIE_CACHE.get(origin)
+        if ent and ent[0] > time.time():
+            return dict(ent[1]), ent[2]
+        if ent:
+            _COOKIE_CACHE.pop(origin, None)
+    return {}, ""
+
+
+def store_cached_cookies(
+    url: str,
+    cookies: dict[str, str],
+    ttl: float = _COOKIE_TTL_SECS,
+    user_agent: str = "",
+) -> None:
     origin = _origin_of(url)
     if not origin:
         return
     with _CACHE_LOCK:
-        _COOKIE_CACHE[origin] = (time.time() + ttl, dict(cookies))
+        _COOKIE_CACHE[origin] = (time.time() + ttl, dict(cookies), str(user_agent or "").strip())
 
 
 def clear_cookie_cache(url: str = "") -> None:
@@ -213,13 +232,14 @@ def solve_clearance_sync(url: str, *, timeout: int = 120, force: bool = False) -
             cookies = data.get("cookies") if isinstance(data.get("cookies"), dict) else {}
             if data.get("cf_clearance") and "cf_clearance" not in cookies:
                 cookies["cf_clearance"] = str(data["cf_clearance"])
+            solved_ua = str(data.get("user_agent") or data.get("ua") or "").strip()
             if data.get("ok") and cookies:
-                store_cached_cookies(url, cookies, _COOKIE_TTL_SECS)
+                store_cached_cookies(url, cookies, _COOKIE_TTL_SECS, user_agent=solved_ua)
                 log.info("CF-Bypass solved clearance for %s (%d cookie(s), %.2fs)",
                          origin or url[:60], len(cookies), float(data.get("elapsed") or 0.0))
                 return data
             if data.get("status") == "not_challenged":
-                store_cached_cookies(url, {}, _NOT_CHALLENGED_TTL_SECS)
+                store_cached_cookies(url, {}, _NOT_CHALLENGED_TTL_SECS, user_agent=solved_ua)
                 return data
             log.debug("CF-Bypass clearance failed for %s: %s", url[:70], data.get("error") or resp.status_code)
             return data
@@ -295,6 +315,55 @@ async def solve_turnstile(
     )
 
 
+def solve_generic_sync(
+    url: str,
+    *,
+    kind: str = "",
+    sitekey: str = "",
+    timeout: int = 120,
+) -> dict[str, Any] | None:
+    """Solve a generic challenge/captcha via ``POST /solve``."""
+    api_key = get_cf_bypass_key()
+    if not api_key or not url:
+        return None
+    endpoint = f"{get_cf_bypass_url()}/solve"
+    payload: dict[str, Any] = {"url": url, "timeout": timeout}
+    if kind:
+        payload["type"] = kind
+    if sitekey:
+        payload["sitekey"] = sitekey
+    try:
+        resp = requests.post(
+            endpoint,
+            json=payload,
+            headers=_auth_headers(api_key),
+            timeout=min(max(timeout, 15), 180),
+        )
+        if resp.status_code == 401:
+            log.warning("CF-Bypass API returned 401 Unauthorized — check CF_BYPASS_API_KEY in .env")
+            return None
+        data = _safe_json(resp)
+        return data or None
+    except Exception as e:
+        log.warning("CF-Bypass generic solve error for %s: %s", url[:60], e)
+        return None
+
+
+async def solve_generic(
+    url: str,
+    *,
+    kind: str = "",
+    sitekey: str = "",
+    timeout: int = 120,
+) -> dict[str, Any] | None:
+    """Async wrapper around :func:`solve_generic_sync`."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None,
+        lambda: solve_generic_sync(url, kind=kind, sitekey=sitekey, timeout=timeout),
+    )
+
+
 async def check_health() -> dict[str, Any]:
     """Check CF-Bypass API reachability and auth key validity."""
     base = get_cf_bypass_url()
@@ -341,7 +410,9 @@ class CFBypassSession(requests.Session):
         self.proxies = {}
 
     def _apply_cached_cookies(self, url: str) -> None:
-        cached = get_cached_cookies(url)
+        cached, solved_ua = get_cached_clearance(url)
+        if solved_ua:
+            self.headers["User-Agent"] = solved_ua
         if not cached:
             return
         host = urlparse(url).hostname or ""
@@ -349,16 +420,27 @@ class CFBypassSession(requests.Session):
             if k not in self.cookies:
                 self.cookies.set(k, v, domain=host)
 
+    def _apply_clearance_result(self, target_url: str, solved: dict[str, Any] | None) -> bool:
+        cookies = (solved or {}).get("cookies") if isinstance(solved, dict) else None
+        solved_ua = str((solved or {}).get("user_agent") or (solved or {}).get("ua") or "").strip() if isinstance(solved, dict) else ""
+        if solved_ua:
+            self.headers["User-Agent"] = solved_ua
+        if not cookies:
+            return False
+        host = urlparse(target_url).hostname or ""
+        for k, v in cookies.items():
+            self.cookies.set(k, v, domain=host)
+        return True
+
     def request(self, method: str, url: str, *args, **kwargs):
         kwargs.setdefault("timeout", _DEFAULT_TIMEOUT)
         self._apply_cached_cookies(url)
         resp = super().request(method, url, *args, **kwargs)
         if is_cloudflare_challenge(resp.status_code, resp.text, resp.headers) and is_cf_bypass_configured():
-            solved = solve_clearance_sync(url, force=True)
-            cookies = (solved or {}).get("cookies") if isinstance(solved, dict) else None
-            if cookies:
-                host = urlparse(url).hostname or ""
-                for k, v in cookies.items():
-                    self.cookies.set(k, v, domain=host)
+            target_url = str(getattr(resp, "url", "") or url)
+            solved = solve_clearance_sync(target_url, force=True)
+            if self._apply_clearance_result(target_url, solved):
+                if target_url != url:
+                    self._apply_clearance_result(url, solved)
                 resp = super().request(method, url, *args, **kwargs)
         return resp

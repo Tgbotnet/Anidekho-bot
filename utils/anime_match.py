@@ -21,9 +21,33 @@ _STOP = {
 }
 
 
+_LISTICLE_RE = re.compile(
+    r"\b(?:top\s*\d+|best\s+\d+|list\s+of\s+anime|top\s+hindi\s+dubbed)\b",
+    re.I,
+)
+_MOVIE_URL_RE = re.compile(r"/(?:movie|movies)/|-movie(?:-|\b)", re.I)
+_MOVIE_TEXT_RE = re.compile(
+    r"\b(?:the\s+movie|bluray\s+movie|movie\s+download|infinity\s+castle|"
+    r"hdcam|camrip|pre-?dvd)\b|\bmovie\b",
+    re.I,
+)
+_METADATA_NOISE = {
+    "season", "hindi", "dubbed", "subbed", "dual", "audio", "multi",
+    "english", "japanese", "eng", "sub", "dub", "complete", "episode",
+    "episodes", "download", "watch", "online", "bluray", "web", "hd",
+    "fhd", "1080p", "720p", "480p", "4k", "series", "anime", "part",
+    "cour", "vol", "all", "full", "free", "new",
+}
+
+
 def normalize_tokens(title: str) -> set[str]:
     toks = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower()).split()
     return {t for t in toks if len(t) > 2 and t not in _STOP}
+
+
+def _ordered_significant_tokens(title: str) -> list[str]:
+    toks = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower()).split()
+    return [t for t in toks if len(t) > 2 and t not in _STOP and t not in _METADATA_NOISE]
 
 
 def is_confident_match(query: str, candidate_title: str, candidate_url: str = "") -> bool:
@@ -32,41 +56,102 @@ def is_confident_match(query: str, candidate_title: str, candidate_url: str = ""
     if not q_toks:
         return False
     c_blob = f"{candidate_title} {candidate_url}".lower()
+    if _LISTICLE_RE.search(c_blob) and not _LISTICLE_RE.search((query or "").lower()):
+        return False
     c_toks = normalize_tokens(candidate_title + " " + candidate_url)
     overlap = q_toks & c_toks
     if not overlap:
         return False
-    # Single-word queries: require that word (len>=3 already) to appear.
+
+    # Single-token queries: require the token in candidate_title itself (when
+    # provided) and reject spin-offs/other franchises that merely reference it
+    # later (e.g. "Boruto: Naruto Next Generations" for query "Naruto").
     if len(q_toks) == 1:
+        tok = next(iter(q_toks))
+        if candidate_title:
+            if tok not in normalize_tokens(candidate_title):
+                return False
+            ordered = _ordered_significant_tokens(candidate_title)
+            if len(ordered) >= 2 and ordered[0] != tok:
+                return False
         return True
-    # Multi-word queries: require >=2 shared significant tokens, or a
-    # single long distinctive token (>=6 chars) plus overall similarity.
-    if len(overlap) >= 2:
-        return True
-    if len(overlap) == 1:
-        tok = next(iter(overlap))
-        if len(tok) >= 6 and tok in c_blob:
-            return True
-        # e.g. "demon slayer" vs "demon-slayer-season-2": q has 2 tokens,
-        # candidate has both? that would be overlap 2. Single overlap here
-        # means the other query word is missing → reject.
-        return False
-    return False
+
+    # Two-token queries: require BOTH tokens so "Goblin Slayer" or
+    # "Leveling With The Gods" can never match "Demon Slayer" / "Solo Leveling".
+    if len(q_toks) == 2:
+        return len(overlap) == 2
+
+    # 3+ token queries: require at least 60% token overlap (minimum 2).
+    return len(overlap) >= 2 and (len(overlap) * 5 >= len(q_toks) * 3)
+
+
+def is_movie_candidate(title: str = "", url: str = "") -> bool:
+    """Return True if a candidate title/URL clearly points to a movie release."""
+    return bool(_MOVIE_URL_RE.search(url or "") or _MOVIE_TEXT_RE.search(title or ""))
 
 
 def matches_season(title: str, url: str, season: int) -> bool:
     """Strict season check: explicit season token must agree when present."""
     blob = f"{title} {url}".lower()
-    # Find explicit season markers in candidate.
     m_candidates = []
     for m in re.finditer(r"season[\s\-_]*(\d{1,2})", blob):
         m_candidates.append(int(m.group(1)))
-    for m in re.finditer(r"\bs(\d{1,2})\b", blob):
+    for m in re.finditer(r"\bs(\d{1,2})(?:\b|e\d{1,3})", blob):
         m_candidates.append(int(m.group(1)))
     if not m_candidates:
-        # No season marker → only acceptable for season 1 lookups.
         return season == 1
     return season in m_candidates
+
+
+def rank_series_candidates(
+    results: list[dict],
+    anime_title: str,
+    season: int = 1,
+    *,
+    allow_movies: bool = False,
+) -> list[dict]:
+    """Filter and rank search results so the exact series/season beats movies & spin-offs."""
+    if not results:
+        return []
+    q_lower = (anime_title or "").lower()
+    query_wants_movie = allow_movies or bool(
+        re.search(r"\b(?:movie|film|ova|special|infinity\s+castle)\b", q_lower)
+    )
+    q_toks = normalize_tokens(anime_title)
+    q_ordered = _ordered_significant_tokens(anime_title)
+    s_pat = re.compile(
+        rf"(?:^|[^a-z0-9])(?:s0?{int(season)}(?:\b|e\d{{1,3}})|season[\s_-]*0?{int(season)}(?:$|[^0-9]))",
+        re.I,
+    )
+
+    scored: list[tuple[int, int, dict]] = []
+    for idx, res in enumerate(results):
+        t = res.get("title", "") or ""
+        u = res.get("url", "") or ""
+        if not is_confident_match(anime_title, t, u):
+            continue
+        if not matches_season(t, u, season):
+            continue
+        if not query_wants_movie and is_movie_candidate(t, u):
+            continue
+
+        c_toks = normalize_tokens(f"{t} {u}")
+        c_title_toks = normalize_tokens(t)
+        c_ordered = _ordered_significant_tokens(t)
+        overlap = len(q_toks & c_toks)
+        extra = len((c_title_toks - q_toks) - _METADATA_NOISE)
+
+        score = overlap * 20 - extra * 6
+        if s_pat.search(f"{t} {u}"):
+            score += 100
+        if re.search(r"/(?:series|anime)/|-series-\d*", u, re.I):
+            score += 40
+        if q_ordered and c_ordered[: len(q_ordered)] == q_ordered:
+            score += 25
+        scored.append((score, -idx, res))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in scored]
 
 
 def is_native_4k(quality_str: str) -> bool:

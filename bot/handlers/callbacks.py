@@ -547,6 +547,15 @@ async def _real_series_title(series_slug: str, fallback: str = "") -> str:
     if not series_slug:
         return fallback
     try:
+        from extractors.multisource import multi_source_manager
+        _info = multi_source_manager.get_slug_info(series_slug)
+        if _info and _info.get("source") and _info["source"] != "AnimeDekho":
+            _t = _info.get("title")
+            if _t and len(str(_t).strip()) >= 3:
+                return str(_t).strip()
+    except Exception:
+        pass
+    try:
         _sd = await api.get_series(series_slug)
         _t = getattr(_sd, "title", None) if _sd else None
         if _t and len(str(_t).strip()) >= 3:

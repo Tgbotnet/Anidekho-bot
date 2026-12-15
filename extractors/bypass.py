@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 # with no command changes.
 
 SUPPORTED_SOURCES: dict[str, str] = {
+    "animedekho": "AnimeDekho",
     "animedubhindi": "AnimeDubHindi",
     "adhlinks.com": "AnimeDubHindi",
     "toonworld4all": "ToonWorld4All",
@@ -979,6 +980,191 @@ async def _deadtoons_all_qualities(
     return media_links
 
 
+async def _resolve_4khdhub_bypass(
+    page_url: str,
+    html: str,
+    quality_pref: str,
+    is_valid_media_destination,
+) -> list[dict]:
+    """4KHDHub /bypass resolver: unpack .episode-download-item → mediator → HubCloud."""
+    from bs4 import BeautifulSoup
+    from extractors.fourkhdhub import fourkhdhub, _QUALITY_RE, _SEASON_EP_RE
+    from extractors.animedrive import animedrive
+
+    soup = BeautifulSoup(html, "html.parser")
+    loop = asyncio.get_running_loop()
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    for item in soup.select(".episode-download-item")[:8]:
+        title_el = item.select_one(".episode-file-title")
+        fname = title_el.get_text(" ", strip=True) if title_el else ""
+        info_el = item.select_one(".episode-file-info")
+        info = info_el.get_text(" ", strip=True) if info_el else ""
+        blob = f"{fname} {info}".strip()
+        qm = _QUALITY_RE.search(blob)
+        q = qm.group(1) if qm else (_detect_quality_from_text(blob) or "Unknown")
+        if q.lower() in ("4k", "uhd", "2160p"):
+            q = "4K"
+
+        link = None
+        for a in item.find_all("a", href=True):
+            if "hubcloud" in a.get_text(" ", strip=True).lower() or "hubcloud" in a["href"].lower():
+                link = urljoin(page_url, a["href"])
+                break
+        if not link:
+            a = item.find("a", href=True)
+            link = urljoin(page_url, a["href"]) if a else None
+        if not link:
+            continue
+
+        def _unlock_one(med: str) -> str | None:
+            low = med.lower()
+            tgt = med if any(x in low for x in ("hubcloud", "gamerxyt", "hubdrive", "pixeldrain")) else fourkhdhub._unlock_mediator(med)
+            if not tgt:
+                return None
+            if "hubcloud" in tgt.lower() or "gamerxyt" in tgt.lower():
+                return animedrive._resolve_hubcloud(animedrive._get_scraper(), tgt)
+            if "pixeldrain" in tgt.lower() and "/u/" in tgt:
+                return tgt.replace("/u/", "/api/file/")
+            return tgt
+
+        stream = await loop.run_in_executor(None, _unlock_one, link)
+        if not stream or stream in seen or not is_valid_media_destination(stream):
+            continue
+        seen.add(stream)
+        out.append({
+            "quality": q,
+            "url": stream,
+            "provider": _infer_provider(stream, fname),
+            "requested_quality": quality_pref,
+            "detected_quality": q,
+            "verified_quality": q,
+            "label": fname[:120] or q,
+        })
+    return out
+
+
+async def _resolve_animedrive_bypass(
+    page_url: str,
+    html: str,
+    quality_pref: str,
+    is_valid_media_destination,
+) -> list[dict]:
+    """AnimeDrive /bypass resolver: decode /dl/<rev-b64> buttons → HubCloud/Direct."""
+    from bs4 import BeautifulSoup
+    from extractors.animedrive import animedrive, _decode_animedrive_dl
+
+    soup = BeautifulSoup(html, "html.parser")
+    loop = asyncio.get_running_loop()
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    # Follow link.animedrive.* redirect page if present on series page
+    for a in soup.find_all("a", href=True):
+        if re.search(r"link\.animedrive\.[a-z]+", a["href"]):
+            _, link_html = await _fetch_public(a["href"])
+            if link_html:
+                soup = BeautifulSoup(link_html, "html.parser")
+            break
+
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if "/dl/" not in href:
+            continue
+        dest = _decode_animedrive_dl(href)
+        if not dest:
+            continue
+        label = a.get_text(" ", strip=True)
+        q = _detect_quality_from_text(f"{label} {href}") or "Unknown"
+        if "hubcloud" in dest.lower() or "gamerxyt" in dest.lower():
+            stream = await loop.run_in_executor(
+                None, animedrive._resolve_hubcloud, animedrive._get_scraper(), dest
+            )
+        else:
+            stream = dest
+        if not stream or stream in seen or not is_valid_media_destination(stream):
+            continue
+        seen.add(stream)
+        out.append({
+            "quality": q,
+            "url": stream,
+            "provider": _infer_provider(stream, label),
+            "requested_quality": quality_pref,
+            "detected_quality": q,
+            "verified_quality": q,
+            "label": label[:120] or q,
+        })
+        if len(out) >= 12:
+            break
+    return out
+
+
+async def _resolve_animedekho_bypass(
+    page_url: str,
+    html: str,
+    quality_pref: str,
+    is_valid_media_destination,
+) -> list[dict]:
+    """AnimeDekho /bypass resolver: parse DGT/trdekho servers → player resolver."""
+    from api.client import api
+    from api.parser import parse_episode_page
+    from extractors.resolver import resolve_player_url
+
+    ep_slug = urlparse(page_url).path.strip("/").split("/")[-1] or "episode"
+    ep = parse_episode_page(html, ep_slug)
+    servers = list(ep.servers or [])
+
+    dgt_pid = ep.dgt_post_id or ep.post_id
+    if dgt_pid and ep.dgt_episode_id:
+        try:
+            watch_data = await api._fetch_watch_data(dgt_pid, ep.dgt_episode_id)
+            if watch_data.get("sources"):
+                servers = api._parse_dgt_sources(watch_data["sources"])
+        except Exception as e:
+            log.debug("AnimeDekho bypass DGT watch note: %s", e)
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    if servers:
+        resolved_srvs = await api.resolve_all_servers(servers[:6])
+        for srv in resolved_srvs:
+            target = srv.direct_url or srv.player_url
+            if not target:
+                continue
+            if srv.direct_url and is_valid_media_destination(srv.direct_url):
+                if srv.direct_url not in seen:
+                    seen.add(srv.direct_url)
+                    q = _detect_quality_from_text(srv.name) or "Unknown"
+                    out.append({
+                        "quality": q, "url": srv.direct_url, "provider": srv.name,
+                        "requested_quality": quality_pref, "detected_quality": q,
+                        "verified_quality": q, "label": srv.name,
+                    })
+                continue
+            res = await resolve_player_url(target)
+            if not res:
+                continue
+            for qobj in (res.get("qualities") or []):
+                if qobj.url and qobj.url not in seen and is_valid_media_destination(qobj.url):
+                    seen.add(qobj.url)
+                    q_lbl = qobj.resolution if qobj.resolution != "auto" else (_detect_quality_from_text(srv.name) or "Unknown")
+                    out.append({
+                        "quality": q_lbl, "url": qobj.url, "provider": srv.name,
+                        "requested_quality": quality_pref, "detected_quality": q_lbl,
+                        "verified_quality": q_lbl, "label": qobj.label or srv.name,
+                    })
+            if not res.get("qualities") and res.get("url") and res["url"] not in seen and is_valid_media_destination(res["url"]):
+                seen.add(res["url"])
+                q_lbl = res.get("quality") if res.get("quality") not in (None, "", "auto") else (_detect_quality_from_text(srv.name) or "Unknown")
+                out.append({
+                    "quality": q_lbl, "url": res["url"], "provider": srv.name,
+                    "requested_quality": quality_pref, "detected_quality": q_lbl,
+                    "verified_quality": q_lbl, "label": srv.name,
+                })
+    return out
+
+
 async def _resolve_generic_page(
     html: str, quality_pref: str,
     detect_and_bypass, is_shortener, is_valid_media_destination,
@@ -1167,6 +1353,33 @@ async def resolve_bypass_url(url: str, quality_pref: str = "1080p") -> dict:
                 result["season"] = dt_ctx["season"]
             if dt_ctx.get("episode") is not None:
                 result["episode"] = dt_ctx["episode"]
+            if not media_links:
+                media_links = await _resolve_generic_page(
+                    html, quality_pref, detect_and_bypass, is_shortener, is_valid_media_destination,
+                )
+        elif source == "4KHDHub":
+            result["resolver_stage"] = "4KHDHub → mediator → HubCloud → Direct Media"
+            media_links = await _resolve_4khdhub_bypass(
+                result["final_url"], html, quality_pref, is_valid_media_destination,
+            )
+            if not media_links:
+                media_links = await _resolve_generic_page(
+                    html, quality_pref, detect_and_bypass, is_shortener, is_valid_media_destination,
+                )
+        elif source == "AnimeDrive":
+            result["resolver_stage"] = "AnimeDrive → /dl/ decode → HubCloud → Direct Media"
+            media_links = await _resolve_animedrive_bypass(
+                result["final_url"], html, quality_pref, is_valid_media_destination,
+            )
+            if not media_links:
+                media_links = await _resolve_generic_page(
+                    html, quality_pref, detect_and_bypass, is_shortener, is_valid_media_destination,
+                )
+        elif source == "AnimeDekho":
+            result["resolver_stage"] = "AnimeDekho → Watch API/Servers → Player → Direct Media"
+            media_links = await _resolve_animedekho_bypass(
+                result["final_url"], html, quality_pref, is_valid_media_destination,
+            )
             if not media_links:
                 media_links = await _resolve_generic_page(
                     html, quality_pref, detect_and_bypass, is_shortener, is_valid_media_destination,

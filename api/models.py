@@ -26,6 +26,8 @@ class VideoServer:
     direct_url: str = ""        # direct .m3u8 / .mp4 if extracted
     video_type: str = ""        # m3u8 / mp4
     qualities: list[Quality] = field(default_factory=list)
+    fallback_url: str = ""      # secondary DL/embed URL from DGT Watch API
+    referer: str = ""           # optional referer required for stream/embed
 
     @property
     def is_available(self) -> bool:

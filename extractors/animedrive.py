@@ -41,7 +41,10 @@ def is_playable_media_url(url: str) -> bool:
     # Known video stream / direct file patterns
     if any(ext in u for ext in (".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".ts", ".zip")):
         return True
-    if any(dom in u for dom in ("googleusercontent.com", "drive.google.com", "mega.nz", "workers.dev", "storage.googleapis.com", "cloudflarestorage.com", "pixeldrain")):
+    if any(dom in u for dom in (
+        "googleusercontent.com", "drive.google.com", "mega.nz", "workers.dev",
+        "storage.googleapis.com", "cloudflarestorage.com", "r2.dev", "pixeldrain",
+    )):
         return True
     return False
 
@@ -93,7 +96,7 @@ class AnimeDriveExtractor:
                 url = f"{base}/?s={quote_plus(q_attempt)}"
                 try:
                     r = s.get(url, timeout=25)
-                    if r.status_code != 200:
+                    if r.status_code != 200 or domains._is_parked(getattr(r, "url", url), r.text):
                         continue
                     results = parse_wordpress_articles(
                         r.text, source_name="AnimeDrive", base_url=base,
@@ -118,7 +121,7 @@ class AnimeDriveExtractor:
             url = f"{base}/page/{page}/" if page > 1 else base
             try:
                 r = s.get(url, timeout=25)
-                if r.status_code != 200:
+                if r.status_code != 200 or domains._is_parked(getattr(r, "url", url), r.text):
                     continue
                 results = parse_wordpress_articles(
                     r.text, source_name="AnimeDrive", base_url=base,
@@ -222,44 +225,13 @@ class AnimeDriveExtractor:
             return None
 
         # Step 2: Choose best matching series page for anime title and season
-        target_page_url = None
-        target_poster = None
-
-        # Filter keywords from query
-        query_words = set(re.findall(r'[a-zA-Z0-9]+', anime_title.lower())) - {
-            "season", "series", "hindi", "dubbed", "episode", "episodes", "the", "a", "an", "of", "in", "and", "or"
-        }
-
-        # Issue #35: word-boundary season matching. The old substring tests
-        # ("season 1" in "season 11", "s1" in "s11") picked the wrong series
-        # page — e.g. a Season-11 page whose buttons are season packs — and
-        # the bot delivered a multi-GB archive for a single-episode request.
-        from utils.anime_match import matches_season
-        for res in search_results:
-            t = res["title"].lower()
-            res_words = set(re.findall(r'[a-zA-Z0-9]+', t))
-            if query_words and len(query_words.intersection(res_words)) < min(len(query_words), 2):
-                continue
-            if matches_season(res["title"], res["url"], season):
-                target_page_url = res["url"]
-                target_poster = res.get("poster")
-                break
-
-        if not target_page_url and season == 1:
-            # Check for title without "season" (or movie)
-            for res in search_results:
-                t = res["title"].lower()
-                res_words = set(re.findall(r'[a-zA-Z0-9]+', t))
-                if query_words and len(query_words.intersection(res_words)) < min(len(query_words), 2):
-                    continue
-                if "season" not in t:
-                    target_page_url = res["url"]
-                    target_poster = res.get("poster")
-                    break
-
-        if not target_page_url:
+        from utils.anime_match import rank_series_candidates
+        ranked = rank_series_candidates(search_results, anime_title, season)
+        if not ranked:
             log.info("AnimeDrive: No strictly matching series page for '%s' Season %d", anime_title, season)
             return None
+        target_page_url = ranked[0]["url"]
+        target_poster = ranked[0].get("poster")
 
         log.info("AnimeDrive: Inspecting series page: %s", target_page_url)
 
@@ -488,44 +460,66 @@ class AnimeDriveExtractor:
         """Resolve a HubCloud link to direct Google Cloud Storage (ZipDisk), R2, or fast stream URL."""
         try:
             r = s.get(hubcloud_url, timeout=15)
+            if r.status_code != 200 and "/video/" in hubcloud_url:
+                alt = hubcloud_url.replace("/video/", "/drive/")
+                r = s.get(alt, timeout=15)
+                if r.status_code == 200:
+                    hubcloud_url = alt
             if r.status_code != 200:
                 return None
+
+            page_url = getattr(r, "url", None) or hubcloud_url
             soup = BeautifulSoup(r.text, "html.parser")
 
             gen_url = None
             for a in soup.find_all("a", href=True):
-                h = a["href"]
+                h = a["href"].strip()
                 if "hubcloud.php" in h or "gamerxyt" in h:
-                    gen_url = h
+                    gen_url = urljoin(page_url, h)
                     break
+
+            # Modern HubCloud pages often put the generator URL in a JS variable
+            if not gen_url:
+                m_js = re.search(
+                    r"""(?:var\s+url|window\.location(?:\.href)?)\s*=\s*['"]([^'"]*(?:hubcloud\.php|gamerxyt)[^'"]*)['"]""",
+                    r.text,
+                    re.I,
+                )
+                if m_js:
+                    gen_url = urljoin(page_url, html_mod.unescape(m_js.group(1).strip()))
 
             if not gen_url:
                 log.debug("AnimeDrive: No hubcloud.php found on %s", hubcloud_url)
                 return None
 
-            r2 = s.get(gen_url, headers={"Referer": hubcloud_url}, timeout=15)
+            r2 = s.get(gen_url, headers={"Referer": page_url}, timeout=15)
             if r2.status_code != 200:
                 return None
             soup2 = BeautifulSoup(r2.text, "html.parser")
 
             # Fast-path: Pre-signed direct cloud storage links (Cloudflare R2, Google Cloud Storage)
-            # These deliver direct, full-speed downloads and don't require further resolution.
             for a in soup2.find_all("a", href=True):
-                h = a["href"]
+                h = a["href"].strip()
                 if not h.startswith("http"):
                     continue
-                if any(x in h for x in ("cloudflarestorage.com", "storage.googleapis.com", "googleusercontent.com")):
+                if any(x in h for x in (
+                    "cloudflarestorage.com", "storage.googleapis.com",
+                    "googleusercontent.com", ".r2.dev/",
+                )):
                     log.info("AnimeDrive: Resolved direct HubCloud cloud storage link: %s", h[:80])
                     return h
 
             candidates = []
             for a in soup2.find_all("a", href=True):
-                h = a["href"]
+                h = a["href"].strip()
                 if not h.startswith("http"):
                     continue
-                if "pixeldrain.dev/u/" in h:
+                if "pixeldrain.dev/u/" in h or "pixeldrain.com/u/" in h:
                     candidates.append(h.replace("/u/", "/api/file/"))
-                elif any(x in h for x in ("workers.dev", "dl.php", "gpdl.hubcloud", "pixel.", "hubcloud")):
+                elif any(x in h for x in (
+                    "workers.dev", "dl.php", "gpdl.hubcloud", "pixel.",
+                    "hubcloud", "hubcdn.", "fsl",
+                )):
                     candidates.append(h)
 
             # Test candidates to find verified live working download
@@ -551,6 +545,8 @@ class AnimeDriveExtractor:
                                 if is_playable_media_url(direct):
                                     return direct
                             break
+                        if not loc.startswith("http"):
+                            loc = urljoin(curr, loc)
                         if "link=" in loc:
                             direct = urllib.parse.unquote(loc.split("link=")[1].split("&")[0])
                             if is_playable_media_url(direct):

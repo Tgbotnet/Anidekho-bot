@@ -10,7 +10,7 @@ import base64
 import html
 import logging
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -52,7 +52,7 @@ class AnimeDubHindiExtractor:
         search_query = clean or query
         clean_q = re.sub(r"[’'\"\-_:!?]+", " ", search_query).strip()
         clean_q = re.sub(r"\s+", " ", clean_q)
-        search_url = f"{self.base_url}/?s={clean_q}"
+        search_url = f"{self.base_url}/?s={quote_plus(clean_q)}"
         try:
             r = s.get(search_url, timeout=12)
             if r.status_code != 200:
@@ -158,17 +158,9 @@ class AnimeDubHindiExtractor:
             return None
 
         # V3 #5: confident title + strict season matching (no single-keyword guess).
-        from utils.anime_match import is_confident_match, matches_season
-        target_post = None
-        for res in search_results:
-            t = res.get("title", "")
-            href = res.get("url", "")
-            if not is_confident_match(anime_title, t, href):
-                continue
-            if not matches_season(t, href, season):
-                continue
-            target_post = res
-            break
+        from utils.anime_match import rank_series_candidates
+        ranked = rank_series_candidates(search_results, anime_title, season)
+        target_post = ranked[0] if ranked else None
 
         if not target_post:
             log.info("AnimeDubHindi: No matching season %d post found for '%s'", season, anime_title)
@@ -187,7 +179,7 @@ class AnimeDubHindiExtractor:
             # Look for episode directory link (e.g. https://new.adhlinks.com/episode/{slug}/)
             ep_directory_url = None
             for a in soup.find_all("a", href=True):
-                href = a["href"].strip()
+                href = urljoin(post_url, a["href"].strip())
                 if "/episode/" in href or "adhlinks" in href:
                     ep_directory_url = href
                     break
@@ -214,6 +206,7 @@ class AnimeDubHindiExtractor:
                 "480p": [],
                 "720p": [],
                 "1080p": [],
+                "4K": [],
                 "other": [],
             }
 
@@ -233,7 +226,9 @@ class AnimeDubHindiExtractor:
                     q_el = qw.find(class_="pro-ep-quality")
                     q_txt = q_el.get_text(strip=True).lower() if q_el else ""
                     target_bucket = "other"
-                    if "480p" in q_txt:
+                    if "2160p" in q_txt or "4k" in q_txt:
+                        target_bucket = "4K"
+                    elif "480p" in q_txt:
                         target_bucket = "480p"
                     elif "720p" in q_txt:
                         target_bucket = "720p"
@@ -270,6 +265,8 @@ class AnimeDubHindiExtractor:
                             quality_map["720p"].extend(all_links[n // 2:])
                         else:
                             quality_map["other"].extend(all_links)
+                    elif "2160p" in elem_text.lower() or "4k" in elem_text.lower():
+                        quality_map["4K"].extend(all_links)
                     elif "480p" in elem_text.lower():
                         quality_map["480p"].extend(all_links)
                     elif "720p" in elem_text.lower():
@@ -311,62 +308,42 @@ class AnimeDubHindiExtractor:
 
                 candidates.sort(key=_link_priority)
 
+                resolved_entries: list[dict] = []
+                q_label = q_cand if q_cand != "other" else "Unknown"
+
                 for label, target_url in candidates:
                     log.info("AnimeDubHindi: Trying %s link (%s) [%s]: %s", label, q_cand, target_url[:80], target_url)
+                    resolved_u: str | None = None
 
-                    # 0. HubCloud link (resolves to Google Cloud direct stream)
-                    if "hubcloud" in target_url.lower():
+                    # 0. HubCloud / Gamerxyt link (resolves to Google Cloud direct stream)
+                    if "hubcloud" in target_url.lower() or "gamerxyt" in target_url.lower():
                         try:
                             from extractors.animedrive import animedrive
-                            hub_stream = animedrive._resolve_hubcloud(s, target_url)
-                            if hub_stream:
-                                log.info("AnimeDubHindi: Resolved HubCloud direct stream: %s", hub_stream[:80])
-                                return {
-                                    "url": hub_stream,
-                                    "quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "requested_quality": quality_pref,
-                                    "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "source": "AnimeDubHindi",
-                                    "poster": target_post.get("poster"),
-                                }
+                            resolved_u = animedrive._resolve_hubcloud(s, target_url)
                         except Exception as he:
                             log.warning("AnimeDubHindi HubCloud resolution failed: %s", he)
 
                     # 1. Multi link via /re.php?data=...
-                    if "re.php" in target_url:
+                    elif "re.php" in target_url:
                         try:
                             r_re = s.get(target_url, headers={"Referer": base_dir_url}, timeout=10)
                             m_redir = re.search(r'redirectUrl\s*=\s*["\']([^"\']+)["\']', r_re.text)
                             if m_redir:
-                                target_dest = base64.b64decode(m_redir.group(1)).decode("utf-8", errors="ignore").strip()
+                                raw_b64 = m_redir.group(1).strip()
+                                raw_b64 += "=" * (-len(raw_b64) % 4)
+                                target_dest = base64.b64decode(raw_b64).decode("utf-8", errors="ignore").strip()
                                 log.info("AnimeDubHindi: Decoded re.php destination: %s", target_dest)
 
-                                # If destination is filesforever.link
-                                if "filesforever" in target_dest:
+                                if "hubcloud" in target_dest.lower() or "gamerxyt" in target_dest.lower():
+                                    from extractors.animedrive import animedrive
+                                    resolved_u = animedrive._resolve_hubcloud(s, target_dest)
+                                elif "filesforever" in target_dest:
                                     r_ff = s.get(target_dest, timeout=10)
                                     m_src = re.search(r'name=["\']source_url["\']\s+value=["\']([^"\']+)["\']', r_ff.text)
                                     if m_src:
-                                        worker_url = html.unescape(m_src.group(1).strip())
-                                        log.info("AnimeDubHindi: Extracted direct worker URL: %s", worker_url[:80])
-                                        return {
-                                            "url": worker_url,
-                                            "quality": (q_cand if q_cand != "other" else "Unknown"),
-                                            "requested_quality": quality_pref,
-                                            "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                            "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                            "source": "AnimeDubHindi",
-                                            "poster": target_post.get("poster"),
-                                        }
-                                return {
-                                    "url": target_dest,
-                                    "quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "requested_quality": quality_pref,
-                                    "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "source": "AnimeDubHindi",
-                                    "poster": target_post.get("poster"),
-                                }
+                                        resolved_u = html.unescape(m_src.group(1).strip())
+                                else:
+                                    resolved_u = target_dest
                         except Exception as e:
                             log.warning("AnimeDubHindi re.php resolution failed: %s", e)
 
@@ -376,42 +353,36 @@ class AnimeDubHindiExtractor:
                             r_red = s.get(target_url, headers={"Referer": base_dir_url}, allow_redirects=False, timeout=10)
                             loc = r_red.headers.get("Location")
                             if loc:
-                                log.info("AnimeDubHindi: redirect.php 302 -> %s", loc)
-                                return {
-                                    "url": loc,
-                                    "quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "requested_quality": quality_pref,
-                                    "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
-                                    "source": "AnimeDubHindi",
-                                    "poster": target_post.get("poster"),
-                                }
+                                resolved_u = urljoin(target_url, loc)
                         except Exception as e:
                             log.warning("AnimeDubHindi redirect.php resolution failed: %s", e)
 
-                    # 3. Fpress / Filepress link
-                    elif any(k in target_url.lower() for k in ("fpgo.xyz", "filepress")):
-                        return {
-                            "url": target_url,
-                            "quality": (q_cand if q_cand != "other" else "Unknown"),
-                            "requested_quality": quality_pref,
-                            "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                            "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
-                            "source": "AnimeDubHindi",
-                            "poster": target_post.get("poster"),
-                        }
+                    # 3. Fpress / Filepress / Pixeldrain / direct stream
+                    elif any(k in target_url.lower() for k in ("fpgo.xyz", "filepress", "pixeldrain", ".mkv", ".mp4", ".m3u8")):
+                        if "pixeldrain" in target_url.lower() and "/u/" in target_url:
+                            resolved_u = target_url.replace("/u/", "/api/file/")
+                        else:
+                            resolved_u = target_url
 
-                    # 4. Direct stream/mkv/mp4 link
-                    elif any(ext in target_url.lower() for ext in (".mkv", ".mp4", ".m3u8")):
-                        return {
-                            "url": target_url,
-                            "quality": (q_cand if q_cand != "other" else "Unknown"),
+                    if resolved_u:
+                        resolved_entries.append({
+                            "url": resolved_u,
+                            "quality": q_label,
                             "requested_quality": quality_pref,
-                            "detected_quality": (q_cand if q_cand != "other" else "Unknown"),
-                            "verified_quality": (q_cand if q_cand != "other" else "Unknown"),
+                            "detected_quality": q_label,
+                            "verified_quality": q_label,
                             "source": "AnimeDubHindi",
                             "poster": target_post.get("poster"),
-                        }
+                        })
+                        if len(resolved_entries) >= 3:
+                            break
+
+                if resolved_entries:
+                    best = dict(resolved_entries[0])
+                    alts = [e["url"] for e in resolved_entries[1:] if e["url"] != best["url"]]
+                    if alts:
+                        best["alternates"] = alts
+                    return best
 
             return None
         except Exception as e:

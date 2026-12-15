@@ -120,6 +120,16 @@ def reset_cache() -> None:
     _cache.clear()
 
 
+def _filter_benched_candidates(cands: list[str]) -> list[str]:
+    """Return unbenched candidates first, keeping benched ones as last resort."""
+    try:
+        from extractors import reliability as _rel
+        unbenched = [c for c in cands if not _rel.is_host_benched(_norm_origin(c))]
+        return unbenched or list(cands)
+    except Exception:
+        return list(cands)
+
+
 def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate=None) -> str:
     """Blocking resolver (for extractors that run in a thread executor).
 
@@ -135,19 +145,20 @@ def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate
         return hit
 
     import requests
+    from utils.cf_bypass import is_cloudflare_challenge
     ua = _DEFAULT_UA
-    for cand in cands:
+    for cand in _filter_benched_candidates(cands):
         origin = _norm_origin(cand)
         if not origin:
             continue
         try:
             r = requests.get(origin, timeout=_TIMEOUT, allow_redirects=True,
                              headers={"User-Agent": ua}, proxies=requests_proxies(origin))
-            if r.status_code in (403, 503):
+            if r.status_code in (403, 503) or is_cloudflare_challenge(r.status_code, r.text, r.headers):
                 try:
                     from utils.proxy import create_scraper
-                    sc = create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
-                    r = sc.get(origin, timeout=_TIMEOUT, allow_redirects=True)
+                    sc = create_scraper()
+                    r = sc.get(origin, timeout=_TIMEOUT, allow_redirects=True, proxies=requests_proxies(origin))
                 except Exception:
                     pass
             final = _norm_origin(r.url) or origin
@@ -171,7 +182,7 @@ def resolve_base_sync(key: str, candidates: list[str] | None = None, *, validate
 
 
 async def resolve_base_async(key: str, candidates: list[str] | None = None, *, validate=None) -> str:
-    """Async resolver (for aiohttp-based callers)."""
+    """Async resolver (for aiohttp-based callers, with CF-Bypass fallback)."""
     cands = candidates or KNOWN_ALTERNATES.get(key) or []
     override = _env_override(key)
     if override:
@@ -180,12 +191,15 @@ async def resolve_base_async(key: str, candidates: list[str] | None = None, *, v
     if hit:
         return hit
 
+    import asyncio
     import aiohttp
+    from utils.cf_bypass import is_cloudflare_challenge
     to = aiohttp.ClientTimeout(total=_TIMEOUT)
     ua = _DEFAULT_UA
+    ordered_cands = _filter_benched_candidates(cands)
     try:
         async with aiohttp.ClientSession(timeout=to) as sess:
-            for cand in cands:
+            for cand in ordered_cands:
                 origin = _norm_origin(cand)
                 if not origin:
                     continue
@@ -193,9 +207,23 @@ async def resolve_base_async(key: str, candidates: list[str] | None = None, *, v
                     async with sess.get(origin, headers={"User-Agent": ua},
                                         allow_redirects=True, **aiohttp_proxy_kwargs(origin)) as r:
                         body = await r.text(errors="ignore")
-                        final = _norm_origin(str(r.url)) or origin
-                        if r.status == 200 and not _is_parked(str(r.url), body):
-                            if validate is not None and not validate(body, str(r.url)):
+                        final_url = str(r.url)
+                        status = r.status
+                        if status in (403, 503) or is_cloudflare_challenge(status, body, r.headers):
+                            # Probe with CFBypassSession in executor so CF-protected sites still resolve
+                            def _cf_probe(target: str):
+                                from utils.proxy import create_scraper
+                                sc = create_scraper()
+                                resp = sc.get(target, timeout=_TIMEOUT, allow_redirects=True, proxies=requests_proxies(target))
+                                return resp.status_code, str(resp.url), resp.text or ""
+                            try:
+                                loop = asyncio.get_running_loop()
+                                status, final_url, body = await loop.run_in_executor(None, _cf_probe, origin)
+                            except Exception as cfe:
+                                log.debug("domains: %s CF probe failed for %s: %s", key, origin, cfe)
+                        final = _norm_origin(final_url) or origin
+                        if status == 200 and not _is_parked(final_url, body):
+                            if validate is not None and not validate(body, final_url):
                                 continue
                             if final != origin:
                                 log.info("domains: %s moved %s → %s", key, origin, final)
@@ -210,6 +238,16 @@ async def resolve_base_async(key: str, candidates: list[str] | None = None, *, v
         log.warning("domains: %s — no live candidate, falling back to %s", key, cands[0])
         return _norm_origin(cands[0])
     return ""
+
+
+async def base_url_async(key: str, default: str, candidates: list[str] | None = None) -> str:
+    """Async convenience: live origin for *key*, with *default* as ultimate fallback."""
+    try:
+        resolved = await resolve_base_async(key, candidates)
+        return resolved or default
+    except Exception as e:
+        log.debug("domains: %s async resolution failed (%s), using default %s", key, e, default)
+        return default
 
 
 def base_url_sync(key: str, default: str, candidates: list[str] | None = None) -> str:

@@ -6,7 +6,7 @@ import base64
 import html as html_mod
 import logging
 import re
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin, urlparse
 from bs4 import BeautifulSoup
 import requests
 
@@ -113,24 +113,14 @@ class ToonflixExtractor:
             log.info("ToonFlix: No search results found for '%s'", anime_title)
             return None
 
-        # Step 2: Pick the best matching season page (V3 #5: confident only).
-        from utils.anime_match import is_confident_match, matches_season
-        target_page_url = None
-        target_poster = None
-        for res in search_results:
-            t = res.get("title", "")
-            u = res.get("url", "")
-            if not is_confident_match(anime_title, t, u):
-                continue
-            if not matches_season(t, u, season):
-                continue
-            target_page_url = u
-            target_poster = res.get("poster")
-            break
-
-        if not target_page_url:
+        # Step 2: Pick the best matching season page (confident + ranked, series over movie).
+        from utils.anime_match import rank_series_candidates
+        ranked = rank_series_candidates(search_results, anime_title, season)
+        if not ranked:
             log.info("ToonFlix: no confident S%d match for '%s' — rejecting", season, anime_title)
             return None
+        target_page_url = ranked[0].get("url")
+        target_poster = ranked[0].get("poster")
 
         log.info("ToonFlix: Inspecting season page: %s", target_page_url)
         try:
@@ -260,7 +250,11 @@ class ToonflixExtractor:
             log.warning("ToonFlix: No download button found on drive page %s", drive_url)
             return None
 
-        full_go_url = f"https://drive.toonflix.in/{chosen_rel_go}&sys=12h"
+        drive_parsed = urlparse(drive_url)
+        drive_origin = f"{drive_parsed.scheme}://{drive_parsed.netloc}" if drive_parsed.netloc else "https://drive.toonflix.in"
+        full_go_url = urljoin(drive_origin + "/", chosen_rel_go)
+        if "sys=" not in full_go_url:
+            full_go_url += ("&" if "?" in full_go_url else "?") + "sys=12h"
 
         # Step 6: Fetch go.php to get action=start token
         try:
@@ -271,11 +265,11 @@ class ToonflixExtractor:
                 return None
 
             token = tok_match.group(1)
-            start_url = f"https://drive.toonflix.in/go.php?action=start&token={token}"
+            start_url = f"{drive_origin}/go.php?action=start&token={token}"
             r_start = s.get(start_url, headers={"Referer": full_go_url}, allow_redirects=False, timeout=15)
 
             final_stream_url = r_start.headers.get("Location")
-            if not final_stream_url or "drive.toonflix.in" in final_stream_url:
+            if not final_stream_url or drive_parsed.netloc in final_stream_url:
                 return None
 
             log.info("ToonFlix: Successfully resolved direct stream [%s]: %s", matched_quality, final_stream_url[:80])
@@ -288,7 +282,7 @@ class ToonflixExtractor:
                 "verified_quality": "4K" if is_4k else matched_quality,
                 "size_mb": chosen_size,
                 "server": "ToonFlix",
-                "referer": "https://drive.toonflix.in/",
+                "referer": drive_origin + "/",
                 "poster": target_poster,
             }
         except Exception as e:

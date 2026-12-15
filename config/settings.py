@@ -19,7 +19,7 @@ class SiteConfig:
     fallback_base_url: str = os.environ.get("ANIME_FALLBACK_URL", "")
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
     )
     bypass_cookie: dict = field(default_factory=lambda: {"toronites_server": "vidstream"})
     request_timeout: int = 15

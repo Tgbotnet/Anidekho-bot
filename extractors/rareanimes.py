@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 import requests
 
@@ -29,11 +29,13 @@ class RareAnimesExtractor:
         return _get_scraper()
 
     def _parse_listing(self, html_text: str) -> list[dict]:
-        from extractors._base import extract_poster_url
+        from extractors._base import extract_poster_url, is_sidebar_or_chrome
         soup = BeautifulSoup(html_text, "html.parser")
         results: list[dict] = []
         seen: set[str] = set()
         for h2 in soup.find_all(["h2", "h3", "h1"], class_=lambda c: c and "entry-title" in c):
+            if is_sidebar_or_chrome(h2):
+                continue
             a = h2.find("a", href=True)
             if not a:
                 continue
@@ -150,33 +152,59 @@ class RareAnimesExtractor:
             # the first <a> we meet — the site lists several mirrors per ep and
             # the first one is frequently the dead one.
             seen_hrefs: list[str] = []
-            ep_url = ""
+            ep_qualities: dict[str, str] = {}
+            ep_re = re.compile(rf"(?:ep|episode|e)\s*0*{episode}\b|\b{season}x0*{episode}\b|s0*{season}e0*{episode}\b", re.I)
+
+            def _detect_q(blob: str) -> str:
+                low = blob.lower()
+                for q_tok, q_out in (("2160p", "4K"), ("4k", "4K"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p"), ("360p", "360p")):
+                    if q_tok in low:
+                        return q_out
+                return "Unknown"
+
             for a in content.find_all("a", href=True):
-                txt = a.get_text(" ", strip=True).lower()
-                href = a["href"].strip()
+                txt = a.get_text(" ", strip=True)
+                raw_href = a["href"].strip()
+                if not raw_href or raw_href.startswith("#") or raw_href.startswith("javascript:"):
+                    continue
+                href = urljoin(post_url, raw_href)
                 if not href.startswith("http") or href in seen_hrefs:
                     continue
-                # Match episode number e.g. "Ep 1", "Episode 01", "1x01"
-                ep_match = re.search(r"(?:ep|episode|e)\s*0*(\d+)\b", txt)
-                if ep_match and int(ep_match.group(1)) == episode:
+                parent_txt = (a.parent.get_text(" ", strip=True) if a.parent else "")[:160]
+                if ep_re.search(txt) or ep_re.search(href) or (
+                    ep_re.search(parent_txt) and any(h in href.lower() for h in ("codedew", "hubcloud", "mega", "drive.google", "streamwish", "filemoon", "pixeldrain", "workers.dev"))
+                ):
                     seen_hrefs.append(href)
+                    ep_qualities[href] = _detect_q(f"{txt} {href} {parent_txt}")
+
+            if not seen_hrefs:
+                for ifr in content.find_all("iframe"):
+                    src = (ifr.get("src") or ifr.get("data-src") or "").strip()
+                    if not src or src.startswith("about:"):
+                        continue
+                    src = urljoin(post_url, src)
+                    if src.startswith("http") and src not in seen_hrefs:
+                        seen_hrefs.append(src)
+                        ep_qualities[src] = _detect_q(src)
 
             if not seen_hrefs:
                 return None
 
-            # Prefer servers whose host is not benched / not in failure TTL,
-            # then keep the page's natural mirror order.
+            # Prefer servers matching quality_pref (when known), and available (non-benched) mirrors
             from extractors import reliability as _rel
+            from utils.anime_match import qualities_match
             available = [u for u in seen_hrefs if _rel.is_available(u)]
             ordered = available + [u for u in seen_hrefs if u not in available]
+            ordered.sort(key=lambda u: 0 if (ep_qualities.get(u, "Unknown") != "Unknown" and qualities_match(quality_pref, ep_qualities[u])) else 1)
             ep_url = ordered[0]
+            det_q = ep_qualities.get(ep_url, "Unknown")
 
             return {
                 "url": ep_url,
-                "quality": "Unknown",
+                "quality": det_q,
                 "requested_quality": quality_pref,
-                "detected_quality": "Unknown",
-                "verified_quality": "Unknown",
+                "detected_quality": det_q,
+                "verified_quality": det_q,
                 "source": "RareAnimes",
                 "poster": target_post.get("poster"),
                 # Issue #33 item 1: remaining mirrors for failover.

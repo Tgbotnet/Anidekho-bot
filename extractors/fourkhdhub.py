@@ -216,26 +216,10 @@ class FourKHDHubExtractor:
             None, self._sync_resolve, anime_title, season, episode, quality_pref
         )
 
-    def _pick_mediator(self, soup_page, season: int, episode: int,
-                       quality_pref: str) -> tuple[str | None, str, float | None]:
-        """Choose the best mediator link for (season, episode, quality).
-
-        Returns ``(mediator_url, detected_quality, size_mb)``.
-
-        Ranking, highest first:
-          1. files with an explicit matching ``SxxEyy`` tag beat season packs;
-          2. exact requested quality (for 4K, a 1080p file in the ~900 MB–2 GB
-             band is the accepted stand-in — the site carries no native 2160p);
-          3. for 4K: codec preference **H.264/AVC first, then H.265/HEVC** (an
-             H.264 file beats an H.265 one even if the H.265 is larger);
-          4. the preferred size band (~900 MB–2 GB);
-          5. codec H.264 > H.265 > AV1 (non-4K requests).
-
-        Releases larger than the Telegram bot upload cap (2 GB) are only used
-        when nothing deliverable exists, so a 6.5 GB BluRay REMUX pack can
-        never shadow a sub-2 GB episode file.
-        """
-        from utils.anime_match import is_native_4k, qualities_match, parse_size_mb
+    def _pick_mediators(self, soup_page, season: int, episode: int,
+                        quality_pref: str, limit: int = 3) -> list[tuple[str, str, float | None]]:
+        """Return top-ranked ``(mediator_url, detected_quality, size_mb)`` candidates."""
+        from utils.anime_match import is_native_4k, qualities_match, parse_size_mb, is_movie_candidate
         want = (quality_pref or "").lower()
         is_4k = want in ("4k", "2160p", "2160", "uhd")
 
@@ -255,10 +239,7 @@ class FourKHDHubExtractor:
                     continue
                 explicit = True
             else:
-                # No SxxEyy → this is a complete-season pack. It is only a
-                # last resort for episode 1, and always ranks below an
-                # explicit episode file.
-                if episode != 1:
+                if season != 1 or episode != 1 or is_movie_candidate(fname):
                     continue
                 explicit = False
 
@@ -274,15 +255,8 @@ class FourKHDHubExtractor:
                     qok = 2
                     codec_pref = codec
                 elif q in ("1080p", "1080") and codec in (3, 2):
-                    # 4K stand-in: 1080p H.264 first, then 1080p H.265/HEVC.
-                    # The ~900 MB–2 GB band is a *preference* (ranked below,
-                    # via _size_band_tier), NOT a gate: the site also ships
-                    # normal-length episodes at ~300–800 MB, and rejecting
-                    # those made `_pick_mediator` return nothing for every
-                    # episode except the handful of 1 GB+ ones — so a healthy
-                    # source reported "failed on all candidate servers".
                     qok = 1
-                    codec_pref = 2 if codec == 3 else 1  # 2 = H.264, 1 = H.265/HEVC
+                    codec_pref = 2 if codec == 3 else 1
                 else:
                     continue
             else:
@@ -305,8 +279,6 @@ class FourKHDHubExtractor:
                 continue
 
             if is_4k:
-                # Codec preference (H.264 > H.265/HEVC) outranks size band so the
-                # H.264 stand-in wins over a larger H.265 release.
                 composite = ((10_000 if explicit else 0)
                              + qok * 1_000
                              + codec_pref * 100
@@ -319,19 +291,27 @@ class FourKHDHubExtractor:
             candidates.append((composite, 0 if explicit else 1, q, size, link))
 
         if not candidates:
-            return None, "", None
+            return []
 
         deliverable = [c for c in candidates if c[3] is None or c[3] <= _TG_UPLOAD_CAP_MB]
         pool = deliverable or candidates
-        best = max(pool, key=lambda c: c[0])
-        detected = best[2]
-        if is_4k and detected and not is_native_4k(detected):
-            # The site carries no native 2160p: its high-bitrate 1080p H.264
-            # (then H.265/HEVC) file IS the 4K tier. Report it as "4K" so the
-            # bot labels, names and posts it as what the user requested, not
-            # as a bare 1080p downgrade.
-            detected = "4K"
-        return best[4], detected, best[3]
+        pool.sort(key=lambda c: c[0], reverse=True)
+        out: list[tuple[str, str, float | None]] = []
+        for c in pool[:max(1, limit)]:
+            detected = c[2]
+            if is_4k and detected and not is_native_4k(detected):
+                detected = "4K"
+            out.append((c[4], detected, c[3]))
+        return out
+
+    def _pick_mediator(self, soup_page, season: int, episode: int,
+                       quality_pref: str) -> tuple[str | None, str, float | None]:
+        """Choose the best mediator link for (season, episode, quality).
+
+        Returns ``(mediator_url, detected_quality, size_mb)``.
+        """
+        picks = self._pick_mediators(soup_page, season, episode, quality_pref, limit=1)
+        return picks[0] if picks else (None, "", None)
 
     def _sync_resolve(self, anime_title: str, season: int, episode: int,
                       quality_pref: str) -> dict | None:
@@ -343,17 +323,17 @@ class FourKHDHubExtractor:
         if not results:
             return None
 
-        from utils.anime_match import is_confident_match
-        page_url = None
-        poster = None
-        for res in results:
-            if not is_confident_match(anime_title, res.get("title", ""), res.get("url", "")):
-                continue
-            # 4KHDHub lists every season of a series on one page, so the season
-            # is resolved from the per-file SxxEyy tag, not the page title.
-            page_url = res.get("url")
-            poster = res.get("poster")
-            break
+        from utils.anime_match import rank_series_candidates
+        # 4KHDHub often lists all seasons on one `-series-` page without a
+        # season number in the title, while movies have `-movie-` / `The Movie`.
+        ranked = rank_series_candidates(results, anime_title, season)
+        if not ranked and season > 1:
+            ranked = [
+                r for r in rank_series_candidates(results, anime_title, 1)
+                if not re.search(r"(?:season[\s_-]*0?1\b|\bs0?1\b)", f"{r.get('title', '')} {r.get('url', '')}", re.I)
+            ]
+        page_url = ranked[0].get("url") if ranked else None
+        poster = ranked[0].get("poster") if ranked else None
         if not page_url:
             log.info("4KHDHub: no confident S%d match for '%s'", season, anime_title)
             return None
@@ -367,43 +347,62 @@ class FourKHDHubExtractor:
             log.warning("4KHDHub: series page fetch failed: %s", e)
             return None
 
-        mediator, quality, size = self._pick_mediator(soup, season, episode, quality_pref)
-        if not mediator:
+        picks = self._pick_mediators(soup, season, episode, quality_pref, limit=3)
+        if not picks:
             log.info("4KHDHub: no link for S%dE%d on %s", season, episode, page_url)
             return None
 
-        final_url = self._unlock_mediator(mediator)
-        if not final_url:
-            log.info("4KHDHub: mediator unlock failed (%s)", mediator[:70])
+        resolved_streams: list[tuple[str, str, float | None]] = []
+        for mediator, quality, size in picks:
+            low_med = mediator.lower()
+            if any(x in low_med for x in ("hubcloud", "gamerxyt", "hubdrive", "pixeldrain")):
+                final_url = mediator
+            else:
+                final_url = self._unlock_mediator(mediator)
+            if not final_url:
+                log.info("4KHDHub: mediator unlock failed (%s)", mediator[:70])
+                continue
+
+            # If mediator returned a HubDrive page, unpack its HubCloud / direct mirror first
+            if "hubdrive" in final_url.lower():
+                try:
+                    r_hd = s.get(final_url, timeout=15)
+                    if r_hd.status_code == 200:
+                        soup_hd = BeautifulSoup(r_hd.text, "html.parser")
+                        for a_hd in soup_hd.find_all("a", href=True):
+                            h_hd = a_hd["href"]
+                            if any(x in h_hd.lower() for x in (
+                                "hubcloud", "gamerxyt", "cloudflarestorage",
+                                "storage.googleapis", "googleusercontent", "r2.dev",
+                            )):
+                                final_url = h_hd
+                                break
+                except Exception as e:
+                    log.debug("4KHDHub: hubdrive unpack note: %s", e)
+
+            stream = None
+            if any(x in final_url.lower() for x in ("hubcloud", "gamerxyt")):
+                try:
+                    from extractors.animedrive import animedrive
+                    stream = animedrive._resolve_hubcloud(_get_scraper(), final_url)
+                except Exception as e:
+                    log.warning("4KHDHub: hubcloud resolve failed: %s", e)
+            elif "pixeldrain" in final_url.lower() and "/u/" in final_url:
+                stream = final_url.replace("/u/", "/api/file/")
+            else:
+                stream = final_url
+
+            if stream:
+                resolved_streams.append((stream, quality, size))
+                # Stop once we have primary + 1 spare mirror to stay fast
+                if len(resolved_streams) >= 2:
+                    break
+
+        if not resolved_streams:
             return None
-
-        # If mediator returned a HubDrive page, unpack its HubCloud / direct mirror first
-        if "hubdrive" in final_url.lower():
-            try:
-                r_hd = s.get(final_url, timeout=15)
-                if r_hd.status_code == 200:
-                    soup_hd = BeautifulSoup(r_hd.text, "html.parser")
-                    for a_hd in soup_hd.find_all("a", href=True):
-                        h_hd = a_hd["href"]
-                        if any(x in h_hd.lower() for x in ("hubcloud", "gamerxyt", "cloudflarestorage", "storage.googleapis", "googleusercontent")):
-                            final_url = h_hd
-                            break
-            except Exception as e:
-                log.debug("4KHDHub: hubdrive unpack note: %s", e)
-
-        stream = None
-        if any(x in final_url.lower() for x in ("hubcloud", "gamerxyt")):
-            try:
-                from extractors.animedrive import animedrive
-                stream = animedrive._resolve_hubcloud(_get_scraper(), final_url)
-            except Exception as e:
-                log.warning("4KHDHub: hubcloud resolve failed: %s", e)
-        else:
-            stream = final_url
-
-        if not stream:
-            return None
-        return {
+        stream, quality, size = resolved_streams[0]
+        alts = [st[0] for st in resolved_streams[1:] if st[0] != stream]
+        res_dict = {
             "url": stream,
             "quality": quality or "",
             "requested_quality": quality_pref,
@@ -414,6 +413,9 @@ class FourKHDHubExtractor:
             "referer": f"{self._base_url.rstrip('/')}/",
             "poster": poster,
         }
+        if alts:
+            res_dict["alternates"] = alts
+        return res_dict
 
     def _unlock_mediator(self, mediator_url: str) -> str | None:
         """Clear the ad-gate mediator and return the real HubCloud (or stream) URL.

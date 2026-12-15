@@ -17,7 +17,7 @@ from extractors.toonworld4all import toonworld4all
 from extractors.toono import toono
 from extractors.toonanime import toonanime
 from extractors.fourkhdhub import fourkhdhub
-from extractors.resolver import resolve_player_url
+from extractors.resolver import resolve_player_url, is_player_url
 from extractors.shortener import is_shortener, detect_and_bypass, is_valid_media_destination
 
 log = logging.getLogger(__name__)
@@ -54,27 +54,29 @@ class MultiSourceManager:
         ]
         self._slug_registry: dict[str, dict] = {}
 
+    def get_slug_info(self, slug: str) -> dict | None:
+        """Return the registered metadata dict (source, title, url, poster) for a slug."""
+        if not slug:
+            return None
+        try:
+            from utils.helpers import short_slug
+            from bot.slug_store import resolve_slug
+            return (
+                self._slug_registry.get(slug)
+                or self._slug_registry.get(resolve_slug(slug))
+                or self._slug_registry.get(short_slug(slug))
+            )
+        except Exception:
+            return None
+
     def get_source_for_slug(self, slug: str) -> str | None:
         """V2 #11-#13: return the provider that produced this slug, if any.
 
         Lets callbacks preserve the user's selected-source context instead
         of re-routing everything through AnimeDekho.
         """
-        if not slug:
-            return None
-        try:
-            from utils.helpers import short_slug
-            from bot.slug_store import resolve_slug
-            item = (
-                self._slug_registry.get(slug)
-                or self._slug_registry.get(resolve_slug(slug))
-                or self._slug_registry.get(short_slug(slug))
-            )
-            if item:
-                return item.get("source")
-        except Exception:
-            pass
-        return None
+        item = self.get_slug_info(slug)
+        return item.get("source") if item else None
 
     def _process_search_items(
         self,
@@ -443,23 +445,6 @@ class MultiSourceManager:
             if not res or not res.get("url"):
                 return None, f"{name}: no result", "skip"
 
-            # Issue #33: if this source's first pick is benched/TTL-parked,
-            # swap in one of its own spare mirrors before giving up on it.
-            try:
-                from extractors import reliability as _rel
-                _alts = [u for u in (res.get("alternates") or []) if u]
-                if not _rel.is_available(res["url"]):
-                    _swap = _rel.first_available(_alts)
-                    if not _swap:
-                        return None, f"{name}: host benched / URL in failure TTL", "skip"
-                    _alts = [u for u in _alts if u != _swap] + [res["url"]]
-                    log.info("Source '%s' primary URL parked — using spare mirror", name)
-                    res = dict(res)
-                    res["url"] = _swap
-                    res["alternates"] = _alts
-            except Exception as _be:
-                log.debug("bench check skipped: %s", _be)
-
             # V3 #2: skip known non-exact qualities outright.
             got_q = res.get("quality", "Unknown") or "Unknown"
             got_norm = normalize_quality(got_q)
@@ -475,80 +460,134 @@ class MultiSourceManager:
                 res["quality"] = "4K"
                 res["verified_quality"] = "4K"
 
-            curr_url = res["url"].strip()
-            original_url = curr_url
-            log.info("Source '%s' returned initial URL: %s", name, curr_url[:80])
+            # Issue #33: try primary URL and then any spare alternates reported by
+            # the extractor until one clears Shortener -> HubCloud/Drive -> Player -> Validation.
+            raw_mirrors = [res["url"].strip()] + [
+                str(u).strip() for u in (res.get("alternates") or [])
+                if u and str(u).strip() != res["url"].strip()
+            ]
+            try:
+                from extractors import reliability as _rel
+            except Exception:
+                _rel = None
 
-            # Stage 1: Shortener / Redirect resolution
-            if is_shortener(curr_url) or "redirect" in curr_url.lower() or "archive.toonworld4all" in curr_url.lower():
-                bypassed = await detect_and_bypass(curr_url)
-                if bypassed and bypassed != curr_url:
-                    log.info("Bypassed intermediate redirect/shortener on %s: %s -> %s", name, curr_url[:60], bypassed[:60])
-                    curr_url = bypassed
-                elif is_shortener(curr_url):
-                    log.warning("Shortener bypass failed for %s on %s; skipping source", curr_url[:60], name)
-                    return None, f"{name}: shortener bypass failed", "skip"
+            if _rel is not None:
+                avail_mirrors = [u for u in raw_mirrors if _rel.is_available(u)]
+                if not avail_mirrors:
+                    return None, f"{name}: host benched / URL in failure TTL", "skip"
+            else:
+                avail_mirrors = raw_mirrors
 
-            # Stage 2: HubCloud provider resolution
-            if any(x in curr_url.lower() for x in ("hubcloud", "gamerxyt")):
-                try:
-                    loop = asyncio.get_running_loop()
-                    hub_res = await loop.run_in_executor(
-                        None, animedrive._resolve_hubcloud, animedrive._get_scraper(), curr_url
-                    )
-                    if hub_res and is_valid_media_destination(hub_res):
-                        log.info("HubCloud resolved via animedrive helper: %s -> %s", curr_url[:60], hub_res[:60])
-                        curr_url = hub_res
+            log.info("Source '%s' returned initial URL (%d mirror(s)): %s", name, len(avail_mirrors), avail_mirrors[0][:80])
+
+            last_fail_reason = f"{name}: no valid media mirror"
+            for idx, mirror_url in enumerate(avail_mirrors):
+                curr_url = mirror_url
+                original_url = curr_url
+                resolved_referer = res.get("referer", "")
+
+                # Stage 1: Shortener / Redirect resolution
+                if is_shortener(curr_url) or "redirect" in curr_url.lower() or "archive.toonworld4all" in curr_url.lower():
+                    bypassed = await detect_and_bypass(curr_url)
+                    if bypassed and bypassed != curr_url:
+                        log.info("Bypassed intermediate redirect/shortener on %s: %s -> %s", name, curr_url[:60], bypassed[:60])
+                        curr_url = bypassed
+                    elif is_shortener(curr_url):
+                        log.warning("Shortener bypass failed for %s on %s", curr_url[:60], name)
+                        last_fail_reason = f"{name}: shortener bypass failed"
+                        if _rel is not None:
+                            _rel.record_failure(mirror_url, "shortener-failed")
+                        continue
+
+                # Stage 2: HubDrive / Pixeldrain / HubCloud provider resolution
+                low_curr = curr_url.lower()
+                if "pixeldrain" in low_curr and "/u/" in low_curr:
+                    curr_url = curr_url.replace("/u/", "/api/file/")
+                    low_curr = curr_url.lower()
+
+                if "hubdrive" in low_curr:
+                    try:
+                        from bs4 import BeautifulSoup
+                        loop = asyncio.get_running_loop()
+                        def _unpack_hd(u: str) -> str:
+                            r_hd = animedrive._get_scraper().get(u, timeout=15)
+                            if r_hd.status_code == 200:
+                                sp = BeautifulSoup(r_hd.text, "html.parser")
+                                for a_hd in sp.find_all("a", href=True):
+                                    h_hd = a_hd["href"]
+                                    if any(k in h_hd.lower() for k in ("hubcloud", "gamerxyt", "cloudflarestorage", "storage.googleapis", "googleusercontent", "r2.dev")):
+                                        return h_hd
+                            return u
+                        curr_url = await loop.run_in_executor(None, _unpack_hd, curr_url)
+                        low_curr = curr_url.lower()
+                    except Exception as hde:
+                        log.debug("HubDrive unpack failed for %s: %s", curr_url[:60], hde)
+
+                if any(x in low_curr for x in ("hubcloud", "gamerxyt")):
+                    try:
+                        loop = asyncio.get_running_loop()
+                        hub_res = await loop.run_in_executor(
+                            None, animedrive._resolve_hubcloud, animedrive._get_scraper(), curr_url
+                        )
+                        if hub_res and is_valid_media_destination(hub_res):
+                            log.info("HubCloud resolved via animedrive helper: %s -> %s", curr_url[:60], hub_res[:60])
+                            curr_url = hub_res
+                        else:
+                            log.warning("HubCloud resolution returned unplayable target: %s", hub_res)
+                            last_fail_reason = f"{name}: HubCloud unplayable"
+                            if _rel is not None:
+                                _rel.record_failure(mirror_url, "hubcloud-unplayable")
+                            continue
+                    except Exception as he:
+                        log.warning("HubCloud resolution failed for %s: %s", curr_url, he)
+                        last_fail_reason = f"{name}: HubCloud error"
+                        if _rel is not None:
+                            _rel.record_failure(mirror_url, "hubcloud-error")
+                        continue
+
+                # Stage 3: Player / Embed resolution
+                if is_player_url(curr_url):
+                    resolved = await resolve_player_url(curr_url)
+                    if resolved and resolved.get("url") and is_valid_media_destination(resolved["url"]):
+                        log.info("Successfully resolved player embed via %s -> %s", name, resolved["url"][:80])
+                        curr_url = resolved["url"]
+                        if not resolved_referer and resolved.get("referer"):
+                            resolved_referer = resolved["referer"]
                     else:
-                        log.warning("HubCloud resolution returned unplayable target: %s", hub_res)
-                        return None, f"{name}: HubCloud unplayable", "skip"
-                except Exception as he:
-                    log.warning("HubCloud resolution failed for %s: %s", curr_url, he)
-                    return None, f"{name}: HubCloud error", "skip"
+                        log.warning("Player embed resolution failed or returned invalid media for %s on %s; trying next mirror", curr_url[:60], name)
+                        last_fail_reason = f"{name}: player unresolvable"
+                        if _rel is not None:
+                            _rel.record_failure(mirror_url, "player-unresolvable")
+                        continue
 
-            # Stage 3: Player / Embed resolution
-            is_player = any(k in curr_url.lower() for k in (
-                "embed", "player", "trembed", "trid", "streamwish", "playerwish",
-                "filemoon", "kerapoxy", "vidstream", "rabbitstream", "megacloud",
-                "vidsrc", "xerver.xyz", "turboviplay", "turbosplayer", "emturbovid",
-                "doodstream", "dood.", "streamtape", "strtape", "mp4upload", "vidguard", "vgfplay"
-            ))
-            if is_player and not any(ext in curr_url.lower() for ext in (".m3u8", ".mp4", ".mkv", ".webm")):
-                resolved = await resolve_player_url(curr_url)
-                if resolved and resolved.get("url") and is_valid_media_destination(resolved["url"]):
-                    log.info("Successfully resolved player embed via %s -> %s", name, resolved["url"][:80])
-                    curr_url = resolved["url"]
-                else:
-                    log.warning("Player embed resolution failed or returned invalid media for %s on %s; rejecting embed page", curr_url[:60], name)
-                    return None, f"{name}: player unresolvable", "skip"
+                # Stage 4: Final Validation
+                if not is_valid_media_destination(curr_url):
+                    log.warning("Candidate URL failed media destination validation (%s) on %s", curr_url[:80], name)
+                    last_fail_reason = f"{name}: media validation failed"
+                    if _rel is not None:
+                        _rel.record_failure(mirror_url, "media-validation-failed")
+                    continue
 
-            # Stage 4: Final Validation
-            if not is_valid_media_destination(curr_url):
-                log.warning("Candidate URL failed media destination validation (%s) on %s; rejecting", curr_url[:80], name)
-                return None, f"{name}: media validation failed", "skip"
+                entry = {
+                    "url": curr_url,
+                    "quality": got_q,
+                    "requested_quality": res.get("requested_quality", quality_pref),
+                    "detected_quality": res.get("detected_quality", got_q),
+                    "verified_quality": res.get("verified_quality", got_q),
+                    "source": name,
+                    "provider": infer_provider(curr_url),
+                    "original_url": original_url,
+                    "resolved_url": curr_url,
+                    "resolver_stage": f"{name} → {infer_provider(curr_url)} → Direct Media",
+                    "poster": res.get("poster"),
+                    "referer": resolved_referer,
+                    "alternates": [u for u in avail_mirrors[idx + 1:] if u and u != curr_url],
+                }
+                if got_norm == "Unknown":
+                    return entry, f"{name}: Unknown quality (verify post-download)", "unknown"
+                return entry, f"{name}: exact {got_q} ✓", "exact"
 
-            entry = {
-                "url": curr_url,
-                "quality": got_q,
-                "requested_quality": res.get("requested_quality", quality_pref),
-                "detected_quality": res.get("detected_quality", got_q),
-                "verified_quality": res.get("verified_quality", got_q),
-                "source": name,
-                "provider": infer_provider(curr_url),
-                "original_url": original_url,
-                "resolved_url": curr_url,
-                "resolver_stage": f"{name} → {infer_provider(curr_url)} → Direct Media",
-                "poster": res.get("poster"),
-                # Referer matters for probes/downloads on gated hosts
-                # (HubCloud googleapis, ToonFlix worker proxy).
-                "referer": res.get("referer", ""),
-                # Issue #33 item 1: spare mirrors the source listed for this
-                # episode — handed to the downloader as free retry ammo.
-                "alternates": [u for u in (res.get("alternates") or []) if u and u != curr_url],
-            }
-            if got_norm == "Unknown":
-                return entry, f"{name}: Unknown quality (verify post-download)", "unknown"
-            return entry, f"{name}: exact {got_q} ✓", "exact"
+            return None, last_fail_reason, "skip"
         except Exception as e:
             log.warning("Fallback resolver '%s' failed for '%s' S%dE%d: %s", name, search_title, season, episode, e)
             return None, f"{name}: error {e}", "skip"

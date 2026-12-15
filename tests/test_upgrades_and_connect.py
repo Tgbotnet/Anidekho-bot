@@ -514,4 +514,92 @@ async def test_get_episode_prefers_episode_path_and_never_hits_animedekho_app():
     assert ep.page_url == "https://animedekho.tv/episode/overgeared-1x1/"
 
 
+def test_is_confident_match_rejects_false_positives_and_keeps_valid_series():
+    from utils.anime_match import is_confident_match
+
+    # Cross-anime single-token collisions that previously slipped through
+    assert not is_confident_match("Demon Slayer", "Goblin Slayer Season 1 Hindi", "https://x/goblin-slayer")
+    assert not is_confident_match("Solo Leveling", "Leveling With The Gods", "https://x/leveling-gods")
+    assert not is_confident_match("Dragon Ball Z", "Dragon Raja Hindi Dubbed", "https://x/dragon-raja")
+    assert not is_confident_match(
+        "That Time I Got Reincarnated as a Slime",
+        "Reincarnated as a Sword Season 1",
+        "https://x/reincarnated-sword",
+    )
+    assert not is_confident_match("Solo Leveling", "Top 100 Hindi Dubbed Anime Solo Leveling", "https://x/top-100")
+    assert not is_confident_match("Naruto", "Boruto: Naruto Next Generations", "https://x/boruto")
+
+    # Valid matches must continue to pass
+    assert is_confident_match("Demon Slayer", "Demon Slayer Season 2 Hindi", "https://x/demon-slayer-s2")
+    assert is_confident_match("Naruto", "Naruto Shippuden Hindi Dubbed", "https://x/naruto-shippuden")
+    assert is_confident_match("Solo Leveling", "Solo Leveling Season 1", "https://x/solo-leveling-s1")
+
+
+def test_rank_series_candidates_prefers_series_over_movie():
+    from utils.anime_match import rank_series_candidates
+
+    results = [
+        {
+            "title": "Demon Slayer: Kimetsu no Yaiba Infinity Castle I - The Movie (2025)",
+            "url": "https://4khdhub.lol/demon-slayer-infinity-castle-movie-5110/",
+        },
+        {
+            "title": "Demon Slayer: Kimetsu no Yaiba",
+            "url": "https://4khdhub.lol/demon-slayer-kimetsu-no-yaiba-series-389/",
+        },
+    ]
+    ranked = rank_series_candidates(results, "Demon Slayer: Kimetsu no Yaiba", season=1)
+    assert len(ranked) == 1
+    assert ranked[0]["url"].endswith("series-389/")
+
+    # If a site only indexes the movie, series lookup must reject it rather than download the movie
+    only_movie = [results[0]]
+    assert rank_series_candidates(only_movie, "Demon Slayer: Kimetsu no Yaiba", season=1) == []
+    # Explicit movie queries still work
+    assert len(rank_series_candidates(only_movie, "Demon Slayer Infinity Castle Movie", season=1)) == 1
+
+
+def test_parse_wordpress_articles_ignores_sidebar_widgets():
+    from extractors._base import parse_wordpress_articles
+
+    html = """
+    <html><body>
+      <main>
+        <article>
+          <h2><a href="https://site.test/series/solo-leveling/">Solo Leveling</a></h2>
+        </article>
+      </main>
+      <aside id="secondary" class="widget-area">
+        <article>
+          <h2><a href="https://site.test/series/overgeared/">Overgeared</a></h2>
+        </article>
+      </aside>
+    </body></html>
+    """
+    parsed = parse_wordpress_articles(html, source_name="TestSite")
+    assert [p["title"] for p in parsed] == ["Solo Leveling"]
+
+
+@pytest.mark.anyio
+async def test_real_series_title_preserves_fallback_source_registry_title():
+    from bot.handlers.callbacks import _real_series_title
+    from extractors.multisource import multi_source_manager
+
+    slug = "solo-leveling-deadtoons-test"
+    multi_source_manager._slug_registry[slug] = {
+        "source": "DeadToons",
+        "title": "Solo Leveling",
+        "url": "https://deadtoons.test/solo-leveling",
+        "poster": "",
+        "content_type": "series",
+    }
+    try:
+        with patch("bot.handlers.callbacks.api.get_series", side_effect=AssertionError("should not query AnimeDekho")):
+            resolved = await _real_series_title(slug, "wrong fallback")
+        assert resolved == "Solo Leveling"
+    finally:
+        multi_source_manager._slug_registry.pop(slug, None)
+
+
+
 
