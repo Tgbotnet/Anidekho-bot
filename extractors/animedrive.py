@@ -457,7 +457,7 @@ class AnimeDriveExtractor:
         return None
 
     def _resolve_hubcloud(self, s: requests.Session, hubcloud_url: str) -> str | None:
-        """Resolve a HubCloud link to direct Google Cloud Storage (ZipDisk), R2, or fast stream URL."""
+        """Resolve a HubCloud link to direct Google Cloud Storage (ZipDisk), R2, Pixeldrain, or fast stream URL."""
         try:
             r = s.get(hubcloud_url, timeout=15)
             if r.status_code != 200 and "/video/" in hubcloud_url:
@@ -495,7 +495,8 @@ class AnimeDriveExtractor:
             r2 = s.get(gen_url, headers={"Referer": page_url}, timeout=15)
             if r2.status_code != 200:
                 return None
-            soup2 = BeautifulSoup(r2.text, "html.parser")
+            r2_text = r2.text or ""
+            soup2 = BeautifulSoup(r2_text, "html.parser")
 
             # Fast-path: Pre-signed direct cloud storage links (Cloudflare R2, Google Cloud Storage)
             for a in soup2.find_all("a", href=True):
@@ -509,21 +510,76 @@ class AnimeDriveExtractor:
                     log.info("AnimeDrive: Resolved direct HubCloud cloud storage link: %s", h[:80])
                     return h
 
-            candidates = []
+            # Extract JS-overridden download URLs (HubCloud hides real Pixeldrain links
+            # in `var pxl = "https://pixeldrain.dev/u/..."` while putting a fake 404
+            # decoy like `.../u/negn6f` in the static `<a id="pxl-1" href="...">`!).
+            js_vars: dict[str, str] = {}
+            for m_var in re.finditer(
+                r"""(?:var|let|const)\s+(\w+)\s*=\s*['"](https?://[^'"]+)['"]""",
+                r2_text,
+            ):
+                js_vars[m_var.group(1)] = html_mod.unescape(m_var.group(2).strip())
+
+            overridden_ids: set[str] = set()
+            js_candidates: list[str] = []
+            for m_set in re.finditer(
+                r"""getElementById\s*\(\s*['"]([^'"]+)['"]\s*\)\.href\s*=\s*(?:(['"])(https?://[^'"]+)\2|(\w+))""",
+                r2_text,
+            ):
+                el_id = m_set.group(1)
+                direct_val = m_set.group(3)
+                var_name = m_set.group(4)
+                resolved_js = direct_val or (js_vars.get(var_name) if var_name else None)
+                if resolved_js:
+                    overridden_ids.add(el_id)
+                    if "pixeldrain" in resolved_js.lower() and "/u/" in resolved_js:
+                        js_candidates.append(resolved_js.replace("/u/", "/api/file/"))
+                    else:
+                        js_candidates.append(resolved_js)
+
+            # Also pick up standalone `var pxl = "https://pixeldrain..."` if not bound via getElementById
+            for vname, vurl in js_vars.items():
+                if "pixeldrain" in vurl.lower() and "/u/" in vurl:
+                    api_u = vurl.replace("/u/", "/api/file/")
+                    if api_u not in js_candidates:
+                        js_candidates.append(api_u)
+
+            _BAD_HUBCLOUD_PARTS = (
+                "/drive/admin", "/adminv2", "/login", "/tg/", "t.me/",
+                "tinyurl.com", "snvhost.com", "hdhub4u", "one.one.one.one",
+                "google.com/search", "bonuscaf.com",
+            )
+
+            def _is_bad_link(u: str) -> bool:
+                lu = u.lower()
+                return any(b in lu for b in _BAD_HUBCLOUD_PARTS)
+
+            candidates: list[str] = []
+            for jc in js_candidates:
+                if jc.startswith("http") and not _is_bad_link(jc) and jc not in candidates:
+                    candidates.append(jc)
+
             for a in soup2.find_all("a", href=True):
+                el_id = a.get("id") or ""
+                if el_id and el_id in overridden_ids:
+                    continue  # Skip static DMCA decoy overwritten by JS
                 h = a["href"].strip()
-                if not h.startswith("http"):
+                if not h.startswith("http") or _is_bad_link(h):
                     continue
                 if "pixeldrain.dev/u/" in h or "pixeldrain.com/u/" in h:
-                    candidates.append(h.replace("/u/", "/api/file/"))
+                    cand = h.replace("/u/", "/api/file/")
+                    if cand not in candidates:
+                        candidates.append(cand)
                 elif any(x in h for x in (
                     "workers.dev", "dl.php", "gpdl.hubcloud", "pixel.",
                     "hubcloud", "hubcdn.", "fsl",
                 )):
-                    candidates.append(h)
+                    if h not in candidates:
+                        candidates.append(h)
 
             # Test candidates to find verified live working download
             for cand in candidates:
+                definitive_dead = False
                 try:
                     head = s.head(cand, allow_redirects=True, timeout=8)
                     if head.status_code in (200, 206):
@@ -531,30 +587,60 @@ class AnimeDriveExtractor:
                         if not any(bad in ctype for bad in ("text/html", "application/json")):
                             log.info("AnimeDrive: Verified working HubCloud stream: %s", cand[:80])
                             return cand
+                        definitive_dead = True
+                    elif head.status_code in (403, 404, 410, 451):
+                        definitive_dead = True
                 except Exception:
                     pass
 
+                # Some hosts (like Pixeldrain) or quota-limited workers need a tiny ranged GET check
+                if not definitive_dead or "pixeldrain" in cand.lower():
+                    try:
+                        rg = s.get(cand, headers={"Range": "bytes=0-127"}, stream=True, allow_redirects=True, timeout=8)
+                        try:
+                            ctype = (rg.headers.get("Content-Type") or "").lower()
+                            if rg.status_code in (200, 206) and not any(bad in ctype for bad in ("text/html", "application/json")):
+                                log.info("AnimeDrive: Verified working HubCloud stream via GET: %s", cand[:80])
+                                return str(getattr(rg, "url", None) or cand)
+                            if rg.status_code in (403, 404, 410, 451) or any(bad in ctype for bad in ("text/html", "application/json")):
+                                definitive_dead = True
+                        finally:
+                            rg.close()
+                    except Exception:
+                        pass
+
+                if definitive_dead:
+                    log.debug("AnimeDrive: Skipping dead/gated HubCloud candidate: %s", cand[:80])
+                    continue
+
                 curr = cand
+                step_dead = False
                 for _ in range(6):
                     try:
                         r_step = s.get(curr, allow_redirects=False, timeout=8)
+                        if r_step.status_code in (403, 404, 410, 451):
+                            step_dead = True
+                            break
                         loc = r_step.headers.get("Location")
                         if not loc:
                             if "link=" in curr:
                                 direct = urllib.parse.unquote(curr.split("link=")[1].split("&")[0])
-                                if is_playable_media_url(direct):
+                                if is_playable_media_url(direct) and not _is_bad_link(direct):
                                     return direct
                             break
                         if not loc.startswith("http"):
                             loc = urljoin(curr, loc)
+                        if _is_bad_link(loc):
+                            step_dead = True
+                            break
                         if "link=" in loc:
                             direct = urllib.parse.unquote(loc.split("link=")[1].split("&")[0])
-                            if is_playable_media_url(direct):
+                            if is_playable_media_url(direct) and not _is_bad_link(direct):
                                 return direct
                         curr = loc
                     except Exception:
                         break
-                if is_playable_media_url(curr):
+                if not step_dead and not _is_bad_link(curr) and is_playable_media_url(curr):
                     return curr
 
             return None

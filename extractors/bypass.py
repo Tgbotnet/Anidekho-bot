@@ -988,7 +988,7 @@ async def _resolve_4khdhub_bypass(
 ) -> list[dict]:
     """4KHDHub /bypass resolver: unpack .episode-download-item → mediator → HubCloud."""
     from bs4 import BeautifulSoup
-    from extractors.fourkhdhub import fourkhdhub, _QUALITY_RE, _SEASON_EP_RE
+    from extractors.fourkhdhub import fourkhdhub, _QUALITY_RE, _is_zip_or_pack
     from extractors.animedrive import animedrive
 
     soup = BeautifulSoup(html, "html.parser")
@@ -996,11 +996,19 @@ async def _resolve_4khdhub_bypass(
     out: list[dict] = []
     seen: set[str] = set()
 
-    for item in soup.select(".episode-download-item")[:8]:
-        title_el = item.select_one(".episode-file-title")
+    ep_items = soup.select(".episode-download-item")
+    items = ep_items if ep_items else soup.select(".download-item")
+    for item in items[:12]:
+        title_el = (
+            item.select_one(".episode-file-title")
+            or item.select_one(".file-title")
+            or item.select_one(".download-header")
+        )
         fname = title_el.get_text(" ", strip=True) if title_el else ""
-        info_el = item.select_one(".episode-file-info")
+        info_el = item.select_one(".episode-file-info") or item.select_one(".download-header")
         info = info_el.get_text(" ", strip=True) if info_el else ""
+        if _is_zip_or_pack(fname, info):
+            continue
         blob = f"{fname} {info}".strip()
         qm = _QUALITY_RE.search(blob)
         q = qm.group(1) if qm else (_detect_quality_from_text(blob) or "Unknown")

@@ -60,6 +60,14 @@ _NON_ANIME_TAGS = {
 _SEASON_EP_RE = re.compile(r"(?i)\bS(\d{1,2})E(\d{1,3})\b")
 _QUALITY_RE = re.compile(r"(?i)\b(2160p|1440p|1080p|720p|480p|4k|uhd)\b")
 _SIZE_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(GB|MB)")
+_ARCHIVE_EXT_RE = re.compile(r"(?i)\.(?:zip|rar|7z)(?:$|\s|\]|\)|\?)")
+_PACK_WORD_RE = re.compile(r"(?i)(?:season[\s._-]*pack|\bbatch\b|\bcomplete\s+season\b|\ball\s+episodes?\b|\bzip\b)")
+
+
+def _is_zip_or_pack(fname: str, info: str = "") -> bool:
+    """True when an item looks like a season zip/batch pack rather than a single episode."""
+    blob = f"{fname} {info}"
+    return bool(_ARCHIVE_EXT_RE.search(fname or "") or _PACK_WORD_RE.search(blob))
 
 #: Size bands that rank 4KHDHub releases. The site carries no native 2160p, so
 #: its de-facto "4K-quality" tier is a high-bitrate **1080p H.264** encode of
@@ -98,7 +106,7 @@ class FourKHDHubExtractor:
     """Anime-only extractor for 4khdhub.one (high-bitrate 1080p / multi-audio)."""
 
     def __init__(self):
-        self._base_url = "https://4khdhub.one"
+        self._base_url = "https://4khdhub.lol"
         self._anime_path = "/category/anime/"
 
     def _get_scraper(self) -> requests.Session:
@@ -224,13 +232,24 @@ class FourKHDHubExtractor:
         is_4k = want in ("4k", "2160p", "2160", "uhd")
 
         candidates: list[tuple[int, int, str, float | None, str]] = []
-        for item in soup_page.select(".episode-download-item"):
-            title_el = item.select_one(".episode-file-title")
-            fname = title_el.get_text(" ", strip=True) if title_el else ""
+        ep_items = soup_page.select(".episode-download-item")
+        movie_items = [] if ep_items else soup_page.select(".download-item")
+        all_items = [(item, False) for item in ep_items] + [(item, True) for item in movie_items]
+
+        for item, is_movie_item in all_items:
+            if is_movie_item:
+                title_el = item.select_one(".file-title") or item.select_one(".download-header")
+                fname = title_el.get_text(" ", strip=True) if title_el else ""
+                info = item.select_one(".download-header").get_text(" ", strip=True) if item.select_one(".download-header") else ""
+            else:
+                title_el = item.select_one(".episode-file-title")
+                fname = title_el.get_text(" ", strip=True) if title_el else ""
+                info_el = item.select_one(".episode-file-info")
+                info = info_el.get_text(" ", strip=True) if info_el else ""
             if not fname:
                 continue
-            info_el = item.select_one(".episode-file-info")
-            info = info_el.get_text(" ", strip=True) if info_el else ""
+            if _is_zip_or_pack(fname, info):
+                continue
             blob = f"{fname} {info}"
 
             m = _SEASON_EP_RE.search(fname)
@@ -238,6 +257,10 @@ class FourKHDHubExtractor:
                 if int(m.group(1)) != season or int(m.group(2)) != episode:
                     continue
                 explicit = True
+            elif is_movie_item:
+                if season != 1 or episode != 1:
+                    continue
+                explicit = False
             else:
                 if season != 1 or episode != 1 or is_movie_candidate(fname):
                     continue
@@ -294,7 +317,13 @@ class FourKHDHubExtractor:
             return []
 
         deliverable = [c for c in candidates if c[3] is None or c[3] <= _TG_UPLOAD_CAP_MB]
-        pool = deliverable or candidates
+        if not deliverable:
+            log.info(
+                "4KHDHub: skipping %d oversized (>%.0f MB) candidate(s) for S%dE%d [%s]",
+                len(candidates), _TG_UPLOAD_CAP_MB, season, episode, quality_pref,
+            )
+            return []
+        pool = deliverable
         pool.sort(key=lambda c: c[0], reverse=True)
         out: list[tuple[str, str, float | None]] = []
         for c in pool[:max(1, limit)]:
@@ -323,7 +352,7 @@ class FourKHDHubExtractor:
         if not results:
             return None
 
-        from utils.anime_match import rank_series_candidates
+        from utils.anime_match import rank_series_candidates, normalize_tokens
         # 4KHDHub often lists all seasons on one `-series-` page without a
         # season number in the title, while movies have `-movie-` / `The Movie`.
         ranked = rank_series_candidates(results, anime_title, season)
@@ -331,6 +360,15 @@ class FourKHDHubExtractor:
             ranked = [
                 r for r in rank_series_candidates(results, anime_title, 1)
                 if not re.search(r"(?:season[\s_-]*0?1\b|\bs0?1\b)", f"{r.get('title', '')} {r.get('url', '')}", re.I)
+            ]
+        # Movie pages (e.g. "Evangelion: 3.0+1.0 Thrice Upon a Time") often omit
+        # the word "movie" in queries: allow exact-title movie match on S01E01.
+        if not ranked and season == 1 and episode == 1:
+            q_toks = normalize_tokens(anime_title)
+            movie_cands = rank_series_candidates(results, anime_title, 1, allow_movies=True)
+            ranked = [
+                r for r in movie_cands
+                if q_toks and normalize_tokens(r.get("title", "")) == q_toks
             ]
         page_url = ranked[0].get("url") if ranked else None
         poster = ranked[0].get("poster") if ranked else None

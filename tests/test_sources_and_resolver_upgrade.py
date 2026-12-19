@@ -394,3 +394,116 @@ async def test_bypass_dispatches_4khdhub_and_animedrive():
     assert res_ad["source"] == "AnimeDrive"
     assert res_ad["media_links"][0]["url"] == "https://storage.googleapis.com/bucket/solo_ad.mkv"
     assert res_ad["media_links"][0]["quality"] == "1080p"
+
+
+def test_hubcloud_uses_js_pixeldrain_skips_decoy_admin_and_rejects_403_worker():
+    from extractors.animedrive import animedrive
+
+    # Case 1: DMCA decoy href overwritten by JS `var pxl = ...` + navbar /drive/admin link
+    hub_page = '<a href="https://gamerxyt.com/hubcloud.php?host=hubcloud&id=1">Gen</a>'
+    gen_page = """
+    <html><body>
+      <a href="https://hubcloud.mov/drive/admin">Login</a>
+      <a id="pxl-1" href="https://pixeldrain.dev/u/negn6f">Download [PixelServer : 2]</a>
+      <script>
+        var pxl = "https://pixeldrain.dev/u/REALID99";
+        document.getElementById("pxl-1").href = pxl;
+      </script>
+    </body></html>
+    """
+    seen_urls = []
+
+    def fake_get(url, **kwargs):
+        seen_urls.append(url)
+        if url.endswith("/drive/test1"):
+            return SimpleNamespace(status_code=200, url=url, text=hub_page)
+        if "hubcloud.php" in url:
+            return SimpleNamespace(status_code=200, url=url, text=gen_page)
+        if "pixeldrain.dev/api/file/REALID99" in url:
+            r = MagicMock(status_code=206, url=url, headers={"Content-Type": "video/matroska"})
+            return r
+        return SimpleNamespace(status_code=404, url=url, text="", headers={"Content-Type": "text/html"})
+
+    def fake_head(url, **kwargs):
+        seen_urls.append(url)
+        if "REALID99" in url:
+            return SimpleNamespace(status_code=200, headers={"Content-Type": "video/matroska"})
+        return SimpleNamespace(status_code=404, headers={"Content-Type": "text/html"})
+
+    sess = MagicMock()
+    sess.get = MagicMock(side_effect=fake_get)
+    sess.head = MagicMock(side_effect=fake_head)
+    out = animedrive._resolve_hubcloud(sess, "https://hubcloud.mov/drive/test1")
+    assert out == "https://pixeldrain.dev/api/file/REALID99"
+    assert not any("negn6f" in u for u in seen_urls)
+    assert not any("/drive/admin" in u for u in seen_urls)
+
+    # Case 2: Quota-exceeded 403 workers.dev link must return None, never the 403 URL
+    gen_403 = '<a href="https://foo.workers.dev/ep1.mkv">Download File</a>'
+
+    def fake_get_403(url, **kwargs):
+        if url.endswith("/drive/quota"):
+            return SimpleNamespace(status_code=200, url=url, text=hub_page)
+        if "hubcloud.php" in url:
+            return SimpleNamespace(status_code=200, url=url, text=gen_403)
+        r = MagicMock(status_code=403, url=url, headers={"Content-Type": "text/html;charset=UTF-8"})
+        return r
+
+    sess2 = MagicMock()
+    sess2.get = MagicMock(side_effect=fake_get_403)
+    sess2.head = MagicMock(return_value=SimpleNamespace(status_code=403, headers={"Content-Type": "text/html"}))
+    assert animedrive._resolve_hubcloud(sess2, "https://hubcloud.mov/drive/quota") is None
+
+
+def test_fourkhdhub_domain_and_movie_download_item_parsing():
+    from bs4 import BeautifulSoup
+    from extractors.domains import KNOWN_ALTERNATES
+    from extractors.fourkhdhub import fourkhdhub
+
+    assert KNOWN_ALTERNATES["4khdhub"][0] == "https://4khdhub.lol"
+    assert fourkhdhub._base_url == "https://4khdhub.lol"
+
+    movie_html = """
+    <div class="download-item">
+      <div class="download-header">
+        Evangelion 3.0+1.0 (1080p WEB-DL H264) <span class="badge">1.80 GB</span>
+      </div>
+      <div class="file-title">EVANGELION.3.0+1.01.1080p.WEB-DL.H.264.mkv</div>
+      <a href="https://greenmotors.club/?id=evan1">Download HubCloud</a>
+    </div>
+    """
+    picks = fourkhdhub._pick_mediators(BeautifulSoup(movie_html, "html.parser"), 1, 1, "4K", limit=2)
+    assert len(picks) == 1
+    assert picks[0][0] == "https://greenmotors.club/?id=evan1"
+    assert picks[0][1] == "4K"
+
+    # Series page with both .download-item zip packs and .episode-download-item single eps
+    mixed_series_html = """
+    <div class="download-item">
+      <div class="download-header">Show S01 (1080p WEB-DL H264) <span class="badge">17.95 GB</span></div>
+      <div class="file-title">Show.S01.1080p.REPACK.CR.WEB-DL.H.264.zip</div>
+      <a href="https://greenmotors.club/?id=zip_pack">Download HubCloud</a>
+    </div>
+    <div class="episode-download-item">
+      <div class="episode-file-title">Show.S01E01.1080p.REPACK.CR.WEB-DL.H.264.mkv</div>
+      <div class="episode-file-info">Episode-01 1.38 GB</div>
+      <a href="https://greenmotors.club/?id=single_ep1">Download HubCloud</a>
+    </div>
+    <div class="episode-download-item">
+      <div class="episode-file-title">Show.S01E01.Complete.Season.Pack.1080p.H.264.zip</div>
+      <div class="episode-file-info">1.20 GB</div>
+      <a href="https://greenmotors.club/?id=ep_zip">Download HubCloud</a>
+    </div>
+    """
+    picks_series = fourkhdhub._pick_mediators(BeautifulSoup(mixed_series_html, "html.parser"), 1, 1, "4K", limit=3)
+    assert [p[0] for p in picks_series] == ["https://greenmotors.club/?id=single_ep1"]
+
+    # Oversized-only (> 2000 MB) entries must be rejected instead of picking 8.67 GB
+    oversized_html = """
+    <div class="download-item">
+      <div class="download-header">Big Movie (1080p WEB-DL H264) <span class="badge">8.67 GB</span></div>
+      <div class="file-title">Big.Movie.2021.1080p.WEB-DL.H.264.mkv</div>
+      <a href="https://greenmotors.club/?id=huge">Download HubCloud</a>
+    </div>
+    """
+    assert fourkhdhub._pick_mediators(BeautifulSoup(oversized_html, "html.parser"), 1, 1, "4K", limit=2) == []

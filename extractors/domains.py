@@ -53,7 +53,13 @@ KNOWN_ALTERNATES: dict[str, list[str]] = {
     "deadtoons": ["https://deadtoons.sbs"],
     "toonworld4all": ["https://toonworld4all.me"],
     "animedubhindi": ["https://www.animedubhindi.link"],
-    "4khdhub": ["https://4khdhub.one"],
+    "4khdhub": [
+        "https://4khdhub.lol",
+        "https://4khdhub.one",
+        "https://4khdhub.dad",
+        "https://4khdhub.fans",
+        "https://4khdhub.com",
+    ],
 }
 
 #: Hosts/paths that mean "this mirror is parked/squatted/redirect-hijacked" — never select them.

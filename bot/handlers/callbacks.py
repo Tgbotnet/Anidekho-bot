@@ -1806,7 +1806,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                             f"{series.title} S{season}E{ep.number}",
                             ep_msg, client,
                             refresh_url=_extractor_refresh("fourkhdhub", series.title, season, ep.number, "4K"),
-                            referer=fk_res.get("referer", "https://4khdhub.one/"),
+                            referer=fk_res.get("referer", "https://4khdhub.lol/"),
                             poster_url=series.poster or fk_res.get("poster", ""),
                             destination_channel_id=dest_channel_id,
                         )
