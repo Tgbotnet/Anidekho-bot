@@ -42,12 +42,21 @@ from ._web_common import (
     rank_candidates,
     resolve_hubcloud,
     resolve_pixeldrain,
+    resolve_tbox,
     select_by_quality,
 )
 
 DEFAULT_BASE_URL = "https://4khdhub.lol"
+FALLBACK_BASE_URLS = (
+    "https://4khdhub.lol",
+    "https://4khdhub.one",
+    "https://4khdhub.dad",
+    "https://4khdhub.fans",
+    "https://4khdhub.com",
+)
 ANIME_PATH = "/category/anime/"
 SOURCE_NAME = "4KHDHub"
+_PREFERRED_MAX_MB = 2000.0
 
 _ANIME_TAGS = {"anime", "animation"}
 _NON_ANIME_TAGS = {
@@ -139,14 +148,29 @@ class FourKHDHubClient:
             )
         return results
 
+    def _candidate_bases(self) -> List[str]:
+        return list(dict.fromkeys([self.base_url, *FALLBACK_BASE_URLS]))
+
+    def _get_html_with_fallback(self, path_and_query: str) -> Optional[Any]:
+        for base in self._candidate_bases():
+            try:
+                r = self.session.get(f"{base}{path_and_query}", timeout=self.timeout)
+                if r.status_code == 200 and r.text:
+                    if base != self.base_url:
+                        self.base_url = base
+                    return r
+            except Exception:
+                continue
+        return None
+
     def search(self, query: str) -> List[Dict[str, Any]]:
         """Search 4KHDHub and keep only anime-marked result tiles."""
         clean = clean_query(query)
         for q in dict.fromkeys([clean, query]):
             if not q:
                 continue
-            r = self.session.get(f"{self.base_url}/?s={quote_plus(q)}", timeout=self.timeout)
-            if r.status_code != 200:
+            r = self._get_html_with_fallback(f"/?s={quote_plus(q)}")
+            if r is None:
                 continue
             results = self._parse_cards(r.text)
             if results:
@@ -158,11 +182,9 @@ class FourKHDHubClient:
 
     def get_recent(self, page: int = 1) -> List[Dict[str, Any]]:
         """Fetch the anime-only category listing."""
-        url = f"{self.base_url}{ANIME_PATH}"
-        if page > 1:
-            url += f"?catx=anime&pagex={page}"
-        r = self.session.get(url, timeout=self.timeout)
-        if r.status_code != 200:
+        path = ANIME_PATH + (f"?catx=anime&pagex={page}" if page > 1 else "")
+        r = self._get_html_with_fallback(path)
+        if r is None:
             return []
         return self._parse_cards(r.text)
 
@@ -275,6 +297,17 @@ class FourKHDHubClient:
     def _seasons_hint(self, season: int) -> bool:
         return season is not None
 
+    @staticmethod
+    def _codec_tier(codec_or_fname: str) -> int:
+        low = (codec_or_fname or "").lower()
+        if any(k in low for k in ("h.264", "h264", "x264", "avc")):
+            return 3
+        if any(k in low for k in ("h.265", "h265", "x265", "hevc")):
+            return 2
+        if "av1" in low:
+            return 1
+        return 0
+
     def resolve_episode(
         self,
         anime_title: str,
@@ -283,6 +316,7 @@ class FourKHDHubClient:
         quality_pref: str = "1080p",
         preferred_hosts: Optional[List[str]] = None,
         series_url: Optional[str] = None,
+        max_attempts: int = 12,
     ) -> Optional[Dict[str, Any]]:
         """Search → pick series → choose SxxEyy/quality link → resolve to direct URL."""
         if not series_url:
@@ -312,34 +346,51 @@ class FourKHDHubClient:
 
         want_quality = detect_quality(quality_pref) if quality_pref else "Unknown"
         pref_order = preferred_hosts or ["HubCloud", "HubDrive"]
+        q_order = {"4K": 4, "1080p": 3, "720p": 2, "480p": 1, "Unknown": 0}
 
-        # Prefer items whose detected quality matches the request, then higher quality.
-        def q_rank(item: Dict[str, Any]) -> tuple[int, int]:
+        def q_rank(item: Dict[str, Any]) -> tuple[int, int, int, int, float]:
             q = item.get("quality") or "Unknown"
-            exact = 0 if (want_quality != "Unknown" and q == want_quality) else 1
-            order = {"4K": 4, "1080p": 3, "720p": 2, "480p": 1, "Unknown": 0}
-            return (exact, -order.get(q, 0))
+            size_mb = item.get("size_mb")
+            oversized = 1 if (size_mb is not None and size_mb > _PREFERRED_MAX_MB) else 0
+            if want_quality == "4K":
+                # Native 4K first, then high-bitrate 1080p fallback (anime section rarely has native 2160p).
+                tier = 0 if q == "4K" else (1 if q == "1080p" else 2)
+            elif want_quality != "Unknown":
+                tier = 0 if q == want_quality else 1
+            else:
+                tier = 0
+            codec_score = self._codec_tier(item.get("codec") or item.get("filename") or "")
+            # When all candidates exceed the preferred cap (e.g. movies), prefer smaller files first.
+            size_tie = (size_mb or 0.0) if oversized else 0.0
+            return (oversized, tier, -q_order.get(q, 0), size_tie, -codec_score)
 
         candidates.sort(key=q_rank)
 
         attempts: List[Dict[str, Any]] = []
-        for item in candidates[:6]:
-            # Try host preference order, then any remaining link.
+        for item in candidates[:8]:
             ordered_links = sorted(
                 item["links"],
                 key=lambda l: next((i for i, h in enumerate(pref_order) if h.lower() in l["host"].lower()), 99),
             )
             for link in ordered_links:
                 attempts.append({"item": item, "link": link})
-            if len(attempts) >= 8:
+            if len(attempts) >= max_attempts:
                 break
 
-        for attempt in attempts[:8]:
+        fallback_result: Optional[Dict[str, Any]] = None
+        for attempt in attempts[:max_attempts]:
             item, link = attempt["item"], attempt["link"]
             mediator_url = link["url"]
             target = mediator_url
             if link.get("mediator"):
-                r_med = self.session.get(mediator_url, headers={"Referer": page_url_for(series_url)}, timeout=self.timeout)
+                try:
+                    r_med = self.session.get(
+                        mediator_url,
+                        headers={"Referer": page_url_for(series_url)},
+                        timeout=self.timeout,
+                    )
+                except Exception:
+                    continue
                 if r_med.status_code != 200:
                     continue
                 decoded = decode_mediator_payload(r_med.text)
@@ -347,64 +398,81 @@ class FourKHDHubClient:
                     continue
                 target = decoded
             self.last_mediator_target = target
-            resolved = self.resolve_target(target, referer=page_url_for(series_url), expected_filename=item.get("filename"))
-            if resolved and resolved.get("url"):
-                resolved.update(
-                    {
-                        "quality": item.get("quality") or "Unknown",
-                        "requested_quality": quality_pref,
-                        "detected_quality": item.get("raw_quality") or item.get("quality") or "Unknown",
-                        "verified_quality": item.get("quality") or "Unknown",
-                        "size_mb": item.get("size_mb"),
-                        "filename": item.get("filename"),
-                        "season": item.get("season"),
-                        "episode": item.get("episode"),
-                        "host": link.get("host"),
-                        "source": SOURCE_NAME,
-                        "server": resolved.get("server") or SOURCE_NAME,
-                        "referer": self.base_url + "/",
-                        "poster": poster,
-                        "mediate_url": mediator_url,
-                        "target_url": target,
-                        "series_url": series_url,
-                    }
-                )
-                return resolved
-        return None
+            resolved = self.resolve_target(
+                target,
+                referer=page_url_for(series_url),
+                expected_filename=item.get("filename"),
+            )
+            if not resolved or not resolved.get("url"):
+                continue
+            enriched = dict(resolved)
+            enriched.update(
+                {
+                    "quality": item.get("quality") or "Unknown",
+                    "requested_quality": quality_pref,
+                    "detected_quality": item.get("raw_quality") or item.get("quality") or "Unknown",
+                    "verified_quality": item.get("quality") or "Unknown",
+                    "size_mb": item.get("size_mb"),
+                    "codec": item.get("codec") or "",
+                    "filename": enriched.get("filename") or item.get("filename"),
+                    "season": item.get("season"),
+                    "episode": item.get("episode"),
+                    "host": link.get("host"),
+                    "source": SOURCE_NAME,
+                    "server": enriched.get("server") or SOURCE_NAME,
+                    "referer": self.base_url + "/",
+                    "poster": poster,
+                    "mediate_url": mediator_url,
+                    "target_url": target,
+                    "series_url": series_url,
+                }
+            )
+            if enriched.get("playable"):
+                return enriched
+            if fallback_result is None:
+                fallback_result = enriched
+        return fallback_result
 
     def resolve_target(self, target_url: str, referer: Optional[str] = None,
                        expected_filename: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Resolve a HubCloud / HubDrive / Pixeldrain / direct target URL."""
+        """Resolve a HubCloud / TBOX / HubDrive / Pixeldrain / direct target URL."""
         low = target_url.lower()
         ref = referer or (self.base_url + "/")
         if "pixeldrain" in low:
             res = resolve_pixeldrain(self.session, target_url)
             res.setdefault("server", "Pixeldrain")
             return res
+        if "/drive/zd/" in low:
+            return resolve_tbox(self.session, target_url, referer=ref)
         if "hubcloud" in low or "gamerxyt" in low:
             return resolve_hubcloud(self.session, target_url, referer=ref)
         if "hubdrive" in low:
             return self._resolve_hubdrive(target_url, ref)
-        # Direct media URL
         if re.search(r"\.(?:mkv|mp4|m3u8|mpd|webm)(?:\?|$)", low):
             return {"url": target_url, "playable": True, "server": "Direct"}
         return None
 
     def _resolve_hubdrive(self, target_url: str, referer: str) -> Optional[Dict[str, Any]]:
-        """Resolve a HubDrive file page via its ajax endpoint or embedded HubCloud link."""
+        """Resolve a HubDrive file page via embedded HubCloud/cloud link or ajax endpoint."""
         try:
             r = self.session.get(target_url, headers={"Referer": referer}, timeout=self.timeout)
             if r.status_code != 200:
                 return None
             soup = BeautifulSoup(r.text, "html.parser")
-            # 1) Embedded HubCloud link
+            # 1) Embedded HubCloud / TBOX / direct cloud link
             for a in soup.find_all("a", href=True):
-                href = a["href"]
-                if "hubcloud" in href.lower() or "gamerxyt" in href.lower():
+                href = a["href"].strip()
+                low = href.lower()
+                if "hubcloud" in low or "gamerxyt" in low or "/drive/zd/" in low:
                     res = resolve_hubcloud(self.session, href, referer=target_url)
                     if res.get("url"):
                         return res
-            # 2) ajax direct-download
+                if any(k in low for k in (
+                    "cloudflarestorage.com", "storage.googleapis.com",
+                    "googleusercontent.com", ".r2.dev/",
+                )):
+                    return {"url": href, "playable": True, "server": "HubDrive (Cloud)", "error": None}
+            # 2) ajax direct-download (guard against error strings in `data["file"]`)
             m = re.search(r"/file/(\d+)", target_url)
             if m:
                 base = target_url.split("/file/")[0]
@@ -423,18 +491,22 @@ class FourKHDHubClient:
                     data = ajax.json()
                 except Exception:
                     data = {}
-                if data.get("file"):
-                    dl = self.session.get(base + data["file"], timeout=self.timeout)
-                    wm = re.search(r'href="(https://[^"]*workers\.dev[^"]+)"', dl.text)
-                    if wm:
-                        return {
-                            "url": wm.group(1),
-                            "playable": True,
-                            "server": "HubDrive (Worker)",
-                            "filename": (data.get("data") or {}).get("n"),
-                            "size": (data.get("data") or {}).get("s"),
-                            "error": None,
-                        }
+                file_path = data.get("file") if isinstance(data, dict) else None
+                if isinstance(file_path, str):
+                    file_path = file_path.strip()
+                    if file_path.startswith(("http://", "https://")) or file_path.startswith("/"):
+                        dl_url = file_path if file_path.startswith("http") else (base + file_path)
+                        dl = self.session.get(dl_url, timeout=self.timeout)
+                        wm = re.search(r'href="(https://[^"]*workers\.dev[^"]+)"', dl.text)
+                        if wm:
+                            return {
+                                "url": wm.group(1),
+                                "playable": True,
+                                "server": "HubDrive (Worker)",
+                                "filename": (data.get("data") or {}).get("n"),
+                                "size": (data.get("data") or {}).get("s"),
+                                "error": None,
+                            }
             return None
         except Exception as exc:
             return {"url": None, "playable": False, "error": f"{type(exc).__name__}: {exc}"}

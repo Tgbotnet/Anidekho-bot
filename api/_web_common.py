@@ -17,7 +17,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import quote_plus, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -507,6 +507,11 @@ def _is_bad_link(url: str) -> bool:
     return any(part in low for part in _HUBCLOUD_BAD_PARTS)
 
 
+def _is_media_content_type(ctype: str) -> bool:
+    low = (ctype or "").lower()
+    return not any(bad in low for bad in ("text/html", "application/json", "text/plain"))
+
+
 def pixeldrain_direct_url(url: str) -> Optional[str]:
     """Convert a Pixeldrain /u/<id> page URL to its direct API download URL."""
     m = re.search(r"pixeldrain\.(?:com|dev|net)/(?:u|file|api/file)/([A-Za-z0-9]+)", url or "")
@@ -519,22 +524,28 @@ def _verify_media_url(session: requests.Session, url: str) -> Dict[str, Any]:
     """Probe a stream URL with a tiny ranged request and return metadata."""
     result: Dict[str, Any] = {"url": url, "status": None, "content_type": None,
                               "content_range": None, "playable": False}
+    headers: Dict[str, str] = {"Range": "bytes=0-255"}
+    if "pixeldrain" in (url or "").lower():
+        headers["Referer"] = "https://pixeldrain.dev/"
     try:
-        r = session.get(url, headers={"Range": "bytes=0-255", "Referer": "https://pixeldrain.dev/"},
-                        stream=True, allow_redirects=True, timeout=20)
+        r = session.get(url, headers=headers, stream=True, allow_redirects=True, timeout=20)
         try:
             result["status"] = r.status_code
             result["content_type"] = r.headers.get("Content-Type")
             result["content_range"] = r.headers.get("Content-Range") or r.headers.get("Content-Length")
             result["final_url"] = r.url
             if r.status_code not in (200, 206):
-                result["error"] = r.text[:300] if not r.raw.closed else ""
+                result["error"] = (r.text[:300] if not r.raw.closed else "") if r.status_code != 404 else "HTTP 404"
                 return result
             chunk = next(r.iter_content(128), b"")
             ctype = (result["content_type"] or "").lower()
-            if chunk and not chunk.lstrip().startswith(b"{") and not chunk.lstrip().startswith(b"<!DOCTYPE"):
+            if (
+                chunk
+                and not chunk.lstrip().startswith((b"{", b"<!DOCTYPE", b"<html", b"Access Denied"))
+                and _is_media_content_type(ctype)
+            ):
                 result["playable"] = True
-            elif "video" in ctype or "octet-stream" in ctype or "matroska" in ctype:
+            elif any(k in ctype for k in ("video", "octet-stream", "matroska", "x-zip", "zip")):
                 result["playable"] = True
             else:
                 result["error"] = chunk[:200].decode("utf-8", "ignore")
@@ -577,41 +588,183 @@ def _extract_gamer_targets(session: requests.Session, gamer_url: str,
     r = session.get(gamer_url, headers={"Referer": referer} if referer else None, timeout=30)
     if r.status_code != 200:
         return targets
-    text = r.text
-    # JS-overridden pixeldrain URL, e.g. var pxl = "https://pixeldrain.dev/u/...";
-    for m in re.finditer(r"""(?:var|let|const)\s+\w+\s*=\s*['"](https?://[^'"]+)['"]""", text):
-        val = html_lib.unescape(m.group(1).strip())
-        if pixeldrain_direct_url(val):
-            targets.append(pixeldrain_direct_url(val) or val)
-        elif any(k in val.lower() for k in ("video", "video-hls", "video1", "download")):
-            # HubCloud emits a `var video = ...` direct stream on some pages.
-            pass
-    for m in re.finditer(r"""getElementById\([^)]*\)\.href\s*=\s*(?:(['"])(https?://[^'"]+)\1|(\w+))""", text):
-        val = m.group(2) or ""
+    direct, _, _ = _parse_gamer_html(r.text)
+    return direct
+
+
+def _parse_gamer_html(text: str) -> tuple[list[str], list[str], list[str]]:
+    """Parse a HubCloud generator page into ``(direct_targets, cloud_links, tbox_links)``.
+
+    Skips static ``<a id="...">`` decoy anchors overwritten by JavaScript
+    ``getElementById(...).href = ...`` assignments (HubCloud hides real
+    Pixeldrain links in JS variables such as ``var pxl = "..."``).
+    """
+    js_vars: dict[str, str] = {}
+    for m in re.finditer(r"""(?:var|let|const)\s+(\w+)\s*=\s*['"](https?://[^'"]+)['"]""", text or ""):
+        js_vars[m.group(1)] = html_lib.unescape(m.group(2).strip())
+
+    overridden_ids: set[str] = set()
+    js_targets: list[str] = []
+    for m in re.finditer(
+        r"""getElementById\s*\(\s*['"]([^'"]+)['"]\s*\)\.href\s*=\s*(?:(['"])(https?://[^'"]+)\2|(\w+))""",
+        text or "",
+    ):
+        overridden_ids.add(m.group(1))
+        val = html_lib.unescape(m.group(3) or "") or js_vars.get(m.group(4) or "", "")
         if val and not _is_bad_link(val):
-            targets.append(pixeldrain_direct_url(val) or val)
-    for href in re.findall(r'href="([^"]+)"', text):
-        href = html_lib.unescape(href)
-        if any(k in href.lower() for k in (
+            js_targets.append(pixeldrain_direct_url(val) or val)
+
+    for vurl in js_vars.values():
+        pd = pixeldrain_direct_url(vurl)
+        if pd and pd not in js_targets:
+            js_targets.append(pd)
+
+    cloud_links: list[str] = []
+    tbox_links: list[str] = []
+    candidates: list[str] = []
+
+    def _add(raw_url: str) -> None:
+        if not raw_url or not raw_url.startswith("http") or _is_bad_link(raw_url):
+            return
+        low = raw_url.lower()
+        if "/drive/zd/" in low:
+            if raw_url not in tbox_links:
+                tbox_links.append(raw_url)
+            return
+        if any(k in low for k in (
+            "cloudflarestorage.com", "storage.googleapis.com",
+            "googleusercontent.com", ".r2.dev/",
+        )):
+            if raw_url not in cloud_links:
+                cloud_links.append(raw_url)
+            return
+        norm = pixeldrain_direct_url(raw_url) or raw_url
+        if norm not in candidates:
+            candidates.append(norm)
+
+    for jc in js_targets:
+        _add(jc)
+
+    soup = BeautifulSoup(text or "", "html.parser")
+    for a in soup.find_all("a", href=True):
+        el_id = a.get("id") or ""
+        if el_id and el_id in overridden_ids:
+            continue
+        href = html_lib.unescape(a["href"].strip())
+        low = href.lower()
+        if "/drive/zd/" in low or any(k in low for k in (
             "pixeldrain", "workers.dev", "cloudflarestorage", "storage.googleapis",
-            "googleusercontent", ".r2.dev/", "dl.php",
-        )) and not _is_bad_link(href):
-            targets.append(pixeldrain_direct_url(href) or href)
-    # Preserve order, drop duplicates.
-    return list(dict.fromkeys(targets))
+            "googleusercontent", ".r2.dev/", "dl.php", "gpdl.hubcloud", "pixel.",
+            "hubcdn.", "fsl",
+        )):
+            _add(href)
+
+    return candidates, cloud_links, tbox_links
+
+
+def resolve_tbox(session: requests.Session, tbox_url: str,
+                 referer: str = "", max_polls: int = 2) -> Dict[str, Any]:
+    """Resolve a HubCloud TBOX (``/drive/zd/<token>``) page to a verified worker URL."""
+    out: Dict[str, Any] = {
+        "url": None, "playable": False, "target_url": tbox_url,
+        "server": "HubCloud (TBOX)",
+    }
+    try:
+        headers = {"Referer": referer} if referer else None
+        r = session.get(tbox_url, headers=headers, timeout=20)
+        if r.status_code != 200 or not r.text:
+            out["error"] = f"TBOX page HTTP {r.status_code}"
+            return out
+        m_tok = re.search(r'\bvar\s+T\s*=\s*["\']([^"\']+)["\']', r.text)
+        m_state = re.search(r'\bS\s*=\s*(\{.*?\});', r.text, re.S)
+        if not m_state:
+            out["error"] = "No TBOX state payload found"
+            return out
+        state_data = json.loads(m_state.group(1))
+        token = m_tok.group(1) if m_tok else ""
+        if isinstance(state_data, dict) and state_data.get("state") == "working" and token:
+            api_url = urljoin(r.url or tbox_url, f"/drive/zd/api.php?t={quote_plus(token)}")
+            for _ in range(max_polls):
+                time.sleep(2.0)
+                try:
+                    rp = session.get(api_url, headers={"Referer": tbox_url}, timeout=15)
+                    if rp.status_code == 200:
+                        nxt = rp.json()
+                        if isinstance(nxt, dict) and nxt.get("state"):
+                            state_data = nxt
+                            if state_data.get("state") != "working":
+                                break
+                except Exception:
+                    break
+        if not isinstance(state_data, dict) or state_data.get("state") != "ready":
+            out["error"] = f"TBOX state={state_data.get('state') if isinstance(state_data, dict) else 'invalid'}"
+            return out
+        links = state_data.get("links") or []
+        if isinstance(links, list) and len(links) > 1:
+            out["error"] = f"Multi-part TBOX archive ({len(links)} parts)"
+            return out
+        direct_url = (links[0] if isinstance(links, list) and links else state_data.get("link") or "").strip()
+        if not direct_url or not direct_url.startswith("http"):
+            out["error"] = "TBOX payload missing download link"
+            return out
+        probe = _verify_media_url(session, direct_url)
+        out.update(probe)
+        out["target_url"] = tbox_url
+        out["filename"] = state_data.get("name")
+        out["size"] = state_data.get("size")
+        out["server"] = "HubCloud (TBOX)"
+        if direct_url.lower().endswith(".zip") or "zip" in (probe.get("content_type") or "").lower():
+            out["archive"] = "zip"
+        return out
+    except Exception as exc:
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+
+
+def _follow_hubcloud_redirect(session: requests.Session, url: str) -> Optional[str]:
+    """Follow short redirect chains on HubCloud mirror buttons, unpacking ``link=``."""
+    curr = url
+    for _ in range(6):
+        try:
+            if "link=" in curr:
+                direct = unquote(curr.split("link=", 1)[1].split("&", 1)[0])
+                if direct.startswith("http") and not _is_bad_link(direct):
+                    return direct
+            r_step = session.get(curr, allow_redirects=False, timeout=12)
+            if r_step.status_code in (403, 404, 410, 451):
+                return None
+            loc = r_step.headers.get("Location") or r_step.headers.get("location")
+            if not loc:
+                return curr if curr != url and not _is_bad_link(curr) else None
+            loc = urljoin(curr, loc)
+            if _is_bad_link(loc):
+                return None
+            if "link=" in loc:
+                direct = unquote(loc.split("link=", 1)[1].split("&", 1)[0])
+                if direct.startswith("http") and not _is_bad_link(direct):
+                    return direct
+            curr = loc
+        except Exception:
+            return None
+    return curr if curr != url and not _is_bad_link(curr) else None
 
 
 def resolve_hubcloud(session: requests.Session, hubcloud_url: str,
                      referer: str = "") -> Dict[str, Any]:
     """Resolve a HubCloud page to a direct stream URL.
 
-    Returns ``{"url", "playable", "target_url", "server", ...}``.  When the
-    final file host (Pixeldrain) answers 403 because of its anti-hotlink
-    policy, the direct API URL is still returned with ``availability`` set.
+    Handles JS-overridden Pixeldrain decoy anchors, direct cloud storage links
+    (R2 / GCS), Cloudflare workers, redirect chains with ``link=`` params, and
+    **HubCloud TBOX** (``/drive/zd/<token>``) fallback.  When only a
+    hotlink-gated Pixeldrain URL is available, that direct API URL is still
+    returned with ``availability`` set.
     """
     out: Dict[str, Any] = {"url": None, "playable": False, "target_url": hubcloud_url,
                            "server": "HubCloud"}
     try:
+        if "/drive/zd/" in (hubcloud_url or "").lower():
+            return resolve_tbox(session, hubcloud_url, referer=referer)
+
         r = session.get(hubcloud_url, headers={"Referer": referer} if referer else None,
                         timeout=30, allow_redirects=True)
         if r.status_code != 200 and "/video/" in hubcloud_url:
@@ -637,7 +790,6 @@ def resolve_hubcloud(session: requests.Session, hubcloud_url: str,
             for m2 in re.finditer(r"""(?:var\s+url|window\.location(?:\.href)?)\s*=\s*['"]([^'"]*(?:hubcloud\.php|gamerxyt)[^'"]*)['"]""", text, re.I):
                 gen_url = absolute_url(page_url, html_lib.unescape(m2.group(1).strip()))
         if not gen_url:
-            # Already a generator page?
             if "hubcloud.php" in page_url or "gamerxyt" in page_url:
                 gen_url = page_url
             else:
@@ -645,34 +797,63 @@ def resolve_hubcloud(session: requests.Session, hubcloud_url: str,
                 return out
         out["generator_url"] = gen_url
 
-        targets = _extract_gamer_targets(session, gen_url, referer=page_url)
+        rg = session.get(gen_url, headers={"Referer": page_url}, timeout=30)
+        gen_text = rg.text if rg.status_code == 200 else ""
+        candidates, cloud_links, tbox_links = _parse_gamer_html(gen_text)
 
-        # Also check direct cloud links on the generator page immediately.
-        for cand in targets:
+        # 2. Fast-path: pre-signed cloud storage links (R2 / GCS).
+        for cand in cloud_links:
+            probe = _verify_media_url(session, cand)
+            if probe.get("playable") or probe.get("status") in (200, 206):
+                out.update(probe)
+                out["target_url"] = hubcloud_url
+                out["server"] = "HubCloud (Cloud)"
+                return out
+
+        # 3. Direct / Pixeldrain / worker candidates (skip dead/403 decoys).
+        pixeldrain_fallback: Optional[Dict[str, Any]] = None
+        for cand in candidates:
             if "pixeldrain" in cand.lower():
                 pr = resolve_pixeldrain(session, cand)
-                out.update(pr)
-                out["server"] = "HubCloud (Pixeldrain)"
+                if pr.get("playable"):
+                    out.update(pr)
+                    out["server"] = "HubCloud (Pixeldrain)"
+                    out["target_url"] = hubcloud_url
+                    out["playable"] = True
+                    return out
+                if pixeldrain_fallback is None and pr.get("url"):
+                    pixeldrain_fallback = pr
+                continue
+            probe = _verify_media_url(session, cand)
+            if probe.get("playable"):
+                out.update(probe)
                 out["target_url"] = hubcloud_url
-                out["playable"] = bool(pr.get("playable"))
                 return out
-            if any(k in cand.lower() for k in (
-                "cloudflarestorage", "storage.googleapis", "googleusercontent",
-                ".r2.dev/", "workers.dev", "dl.php",
-            )):
-                probe = _verify_media_url(session, cand)
-                if probe.get("playable") or probe.get("status") in (200, 206):
-                    out.update(probe)
+            if probe.get("status") in (403, 404, 410, 451):
+                continue
+            followed = _follow_hubcloud_redirect(session, cand)
+            if followed:
+                fprobe = _verify_media_url(session, followed)
+                if fprobe.get("playable"):
+                    out.update(fprobe)
                     out["target_url"] = hubcloud_url
                     return out
 
-        # 2. Some HubCloud pages expose a direct `var video = ...` / m3u8 link.
+        # 4. HubCloud TBOX server fallback (/drive/zd/<token>).
+        for tbox_url in tbox_links:
+            tres = resolve_tbox(session, tbox_url, referer=gen_url)
+            if tres.get("url") and tres.get("playable"):
+                tres["generator_url"] = gen_url
+                tres["target_url"] = hubcloud_url
+                return tres
+
+        # 5. Direct `var video = ...` / <source> / file: fallback.
         for pat in (
             r"""(?:var|let|const)\s+(?:video|link|file|stream)\s*=\s*['"](https?://[^'"]+)['"]""",
             r"""<source[^>]+src=['"]([^'"]+)['"]""",
             r"""file\s*:\s*['"](https?://[^'"]+)['"]""",
         ):
-            m3 = re.search(pat, r.text + "\n" + (session.get(gen_url, timeout=20).text if gen_url else ""))
+            m3 = re.search(pat, text + "\n" + gen_text)
             if m3:
                 cand = html_lib.unescape(m3.group(1))
                 if not _is_bad_link(cand):
@@ -681,6 +862,14 @@ def resolve_hubcloud(session: requests.Session, hubcloud_url: str,
                         out.update(probe)
                         out["target_url"] = hubcloud_url
                         return out
+
+        # 6. If a Pixeldrain API URL existed (e.g. hotlink-captchaed), still surface it.
+        if pixeldrain_fallback:
+            out.update(pixeldrain_fallback)
+            out["server"] = "HubCloud (Pixeldrain)"
+            out["target_url"] = hubcloud_url
+            out["playable"] = False
+            return out
 
         out["error"] = "No resolvable download target on HubCloud generator page"
         return out

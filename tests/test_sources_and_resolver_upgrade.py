@@ -1068,5 +1068,72 @@ async def test_issue39_multisource_promotes_exact_hls_variant_and_skips_mismatch
     assert "720p" in diag_480
 
 
+def test_cross_source_title_normalization_and_matching():
+    from extractors._base import clean_search_query
+    from utils.anime_match import is_confident_match, normalize_tokens, strip_source_tags
+
+    assert strip_source_tags("Naruto [4KHDHub]") == "Naruto"
+    assert strip_source_tags("Demon Slayer Infinity Castle (Official)") == "Demon Slayer Infinity Castle"
+    assert clean_search_query("Naruto Shippūden [4KHDHub]") == "Naruto Shippuden"
+    assert clean_search_query("Demon Slayer Infinity Castle (Official)") == "Demon Slayer Infinity Castle"
+
+    assert normalize_tokens("Naruto [4KHDHub]") == {"naruto"}
+    assert is_confident_match("Naruto [4KHDHub]", "Naruto")
+    assert is_confident_match(
+        "Demon Slayer Infinity Castle (Official)",
+        "Demon Slayer: Kimetsu no Yaiba Infinity Castle I - The Movie",
+    )
+    assert is_confident_match(
+        "Demon Slayer: Kimetsu no Yaiba",
+        "Demon Slayer Season 1 Hindi Dubbed",
+    )
+    # Keep strict rejection for distinct franchises.
+    assert not is_confident_match("Goblin Slayer", "Demon Slayer")
+    assert not is_confident_match("Demon Slayer: Kimetsu no Yaiba", "Demon Slayer Infinity Castle")
+
+
+def test_animedubhindi_ignores_sidebar_language_genres_headings():
+    from extractors.animedubhindi import AnimeDubHindiExtractor
+
+    html = """
+    <html>
+      <aside class="sidebar">
+        <h3><a href="https://www.animedubhindi.one/language/">Language</a></h3>
+        <h3><a href="https://www.animedubhindi.one/genres/">Genres</a></h3>
+      </aside>
+      <main><p>Nothing Found</p></main>
+    </html>
+    """
+    ext = AnimeDubHindiExtractor()
+    fake_scraper = MagicMock(get=MagicMock(return_value=SimpleNamespace(status_code=200, text=html)))
+    with (
+        patch("extractors.animedubhindi._get_scraper", return_value=fake_scraper),
+        patch("extractors.domains.live_base"),
+    ):
+        assert ext._sync_search("NoSuchAnime [4KHDHub]") == []
+        assert "4KHDHub" not in fake_scraper.get.call_args[0][0]
+
+
+def test_toonflix_filters_static_pages_and_uses_toonflix_me():
+    from extractors.toonflix import ToonflixExtractor
+
+    html = """
+    <html>
+      <article><h2><a href="https://toonflix.me/about-us/">About Us</a></h2></article>
+      <article><h2><a href="https://toonflix.me/solo-leveling-season-1/">Solo Leveling Season 1</a></h2></article>
+    </html>
+    """
+    ext = ToonflixExtractor()
+    assert ext._base_url == "https://toonflix.me"
+    fake_scraper = MagicMock(get=MagicMock(return_value=SimpleNamespace(status_code=200, text=html)))
+    with (
+        patch("extractors.toonflix._get_scraper", return_value=fake_scraper),
+        patch("extractors.domains.live_base"),
+    ):
+        res = ext._sync_search("Solo Leveling [4KHDHub]")
+    assert [r["title"] for r in res] == ["Solo Leveling Season 1"]
+    assert "4KHDHub" not in fake_scraper.get.call_args[0][0]
+
+
 
 

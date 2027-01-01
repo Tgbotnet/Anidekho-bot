@@ -65,11 +65,7 @@ class ToonoClient:
                 )
                 if r.status_code != 200:
                     continue
-                if self._parse_results(r.text):
-                    return self._parse_results(r.text)
-                # Parse below from the same response (avoid double parse).
-                soup = BeautifulSoup(r.text, "html.parser")
-                results = self._parse_soup(soup)
+                results = self._parse_results(r.text)
                 if results:
                     return results
             except Exception:

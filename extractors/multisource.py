@@ -633,9 +633,9 @@ class MultiSourceManager:
         V3 #10: result carries provider/original/resolved/stage diagnostics.
         V3 #16: among exact-quality candidates the fastest healthy link wins.
         """
-        from utils.anime_match import normalize_quality, qualities_match, _fold_ascii
+        from utils.anime_match import normalize_quality, qualities_match, _fold_ascii, strip_source_tags
         from extractors.health_probe import infer_provider, select_fastest_healthy
-        raw_title = _fold_ascii(series_title or "")
+        raw_title = _fold_ascii(strip_source_tags(series_title or ""))
         # Strip SEO prefixes like "Watch Online ", "Watch ", "Download "
         raw_title = re.sub(r"(?i)^\s*(?:watch\s+online|watch|download)\s+", "", raw_title).strip()
         # Strip SEO episode/language/season suffixes ("1x1 in Hindi", "Hindi Season 1 Episode 1 in Hindi")
@@ -644,7 +644,7 @@ class MultiSourceManager:
             "",
             raw_title,
         ).strip()
-        search_title = clean_title or raw_title or _fold_ascii(slug_to_title(series_slug))
+        search_title = clean_title or raw_title or _fold_ascii(strip_source_tags(slug_to_title(series_slug)))
         search_title = re.sub(r"[’'\"\-_:!?]+", " ", search_title).strip()
         # Strip unbalanced trailing brackets left by the suffix removal above
         # ("Solo Leveling (Hindi Dubbed)" → "Solo Leveling ("), which broke

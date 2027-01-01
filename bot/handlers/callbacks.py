@@ -555,6 +555,8 @@ async def _real_series_title(series_slug: str, fallback: str = "") -> str:
     like "Ranma ½" (slug ranma-1-2) into "Ranma 1 2" — issue #30 caption.
     Authority order: AniList/animedekho API → stored DB record → slug guess.
     """
+    from utils.anime_match import strip_source_tags
+    fallback = strip_source_tags(fallback)
     if not series_slug:
         return fallback
     _reg_title = ""
@@ -562,7 +564,7 @@ async def _real_series_title(series_slug: str, fallback: str = "") -> str:
         from extractors.multisource import multi_source_manager
         _info = multi_source_manager.get_slug_info(series_slug)
         if _info:
-            _t = str(_info.get("title") or "").strip()
+            _t = strip_source_tags(str(_info.get("title") or ""))
             if len(_t) >= 3:
                 if _info.get("source") and _info["source"] != "AnimeDekho":
                     return _t
@@ -573,7 +575,7 @@ async def _real_series_title(series_slug: str, fallback: str = "") -> str:
         _sd = await api.get_series(series_slug)
         _t = getattr(_sd, "title", None) if _sd else None
         if _t and len(str(_t).strip()) >= 3:
-            return str(_t).strip()
+            return strip_source_tags(str(_t).strip())
     except Exception:
         pass
     if _reg_title:
@@ -584,7 +586,7 @@ async def _real_series_title(series_slug: str, fallback: str = "") -> str:
             _doc = await _db.files.find_one({"series_slug": series_slug})
             _t = (_doc or {}).get("series_title")
             if _t and len(str(_t).strip()) >= 3:
-                return str(_t).strip()
+                return strip_source_tags(str(_t).strip())
     except Exception:
         pass
     return fallback or slug_to_title(series_slug)

@@ -23,7 +23,7 @@ class RareAnimesExtractor:
     """Extracts Hindi dubbed anime episodes from RareAnimes (rareanimes.foo)."""
 
     def __init__(self):
-        self._base_url = "https://www.rareanimes.foo"
+        self._base_url = "https://www.rareanimes.click"
 
     def _get_scraper(self) -> requests.Session:
         return _get_scraper()
@@ -67,16 +67,21 @@ class RareAnimesExtractor:
         from extractors._base import clean_search_query
         domains.live_base(self, "rareanimes")
         search_query = clean_search_query(query)
-        url = f"{self._base_url}/?s={quote_plus(search_query)}"
-
-        try:
-            r = s.get(url, timeout=12)
-            if r.status_code != 200:
-                return []
-            return self._parse_listing(r.text)
-        except Exception as e:
-            log.warning("RareAnimes search failed for '%s': %s", query, e)
-            return []
+        attempts = [search_query]
+        if ":" in search_query:
+            attempts.append(search_query.split(":", 1)[0].strip())
+        for q in dict.fromkeys(a for a in attempts if a):
+            url = f"{self._base_url}/?s={quote_plus(q)}"
+            try:
+                r = s.get(url, timeout=12)
+                if r.status_code != 200:
+                    continue
+                items = self._parse_listing(r.text)
+                if items:
+                    return items
+            except Exception as e:
+                log.warning("RareAnimes search failed for '%s': %s", q, e)
+        return []
 
     async def get_recent(self, page: int = 1) -> list[dict]:
         """Fetch recently released anime from RareAnimes."""

@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 #: Known candidate origins per source key, best-first.
 KNOWN_ALTERNATES: dict[str, list[str]] = {
     "animedekho": ["https://animedekho.tv"],
-    "toonflix": ["https://toonflix.in"],
+    "toonflix": ["https://toonflix.me", "https://toonflix.in"],
     "animedrive": [
         "https://animedrive.in",
         "https://animedrive.cc",
@@ -45,6 +45,8 @@ KNOWN_ALTERNATES: dict[str, list[str]] = {
     ],
     "toono": ["https://toono.app"],
     "rareanimes": [
+        "https://www.rareanimes.click",
+        "https://rareanimes.click",
         "https://www.rareanimes.foo",
         "https://rareanimes.foo",
         "https://www.rareanimes.mov",
@@ -52,7 +54,11 @@ KNOWN_ALTERNATES: dict[str, list[str]] = {
     ],
     "deadtoons": ["https://deadtoons.sbs"],
     "toonworld4all": ["https://toonworld4all.me"],
-    "animedubhindi": ["https://www.animedubhindi.link"],
+    "animedubhindi": [
+        "https://www.animedubhindi.one",
+        "https://animedubhindi.one",
+        "https://www.animedubhindi.link",
+    ],
     "4khdhub": [
         "https://4khdhub.lol",
         "https://4khdhub.one",

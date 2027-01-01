@@ -44,7 +44,11 @@ from ._web_common import (
     resolve_pixeldrain,
 )
 
-DEFAULT_BASE_URL = "https://www.animedubhindi.link"
+DEFAULT_BASE_URL = "https://www.animedubhindi.one"
+FALLBACK_BASE_URLS = (
+    "https://www.animedubhindi.one",
+    "https://www.animedubhindi.link",
+)
 SOURCE_NAME = "AnimeDubHindi"
 
 
@@ -364,15 +368,12 @@ class AnimeDubHindiClient:
             matched_q.get("links") or [],
             key=lambda l: next((i for i, n in enumerate(link_order) if n.lower() in (l.get("label") or l.get("host") or "").lower()), 99),
         )
+        fallback_result: Optional[Dict[str, Any]] = None
         for link in links[:6]:
             resolved = self.resolve_url(link["url"], referer=post.get("directory_url") or post_url)
             if not resolved or not resolved.get("url"):
                 continue
-            if not resolved.get("playable") and not resolved.get("status") \
-                    and "pixeldrain" not in resolved["url"].lower():
-                # Keep the first real destination even if it is a file locker page.
-                pass
-            return {
+            item = {
                 "url": resolved["url"],
                 "filename": resolved.get("filename") or resolved.get("name"),
                 "size": resolved.get("size") or parse_size_mb(matched_q.get("size", "")) and int((parse_size_mb(matched_q.get("size", "")) or 0) * 1024 * 1024),
@@ -394,7 +395,11 @@ class AnimeDubHindiClient:
                 "raw_url": link["url"],
                 "resolved": resolved,
             }
-        return None
+            if resolved.get("playable") or resolved.get("status") in (200, 206):
+                return item
+            if fallback_result is None:
+                fallback_result = item
+        return fallback_result
 
     def close(self) -> None:
         self.session.close()

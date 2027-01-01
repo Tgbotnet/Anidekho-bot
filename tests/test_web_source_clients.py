@@ -591,7 +591,7 @@ def test_animedubhindi_search_rest_and_html_fallback():
     assert results[0]["title"] == "Naruto Shippuden Season 1 – Hindi"
     assert results[0]["id"] == 11
     call = client.session.calls[0]
-    assert call[1] == "https://www.animedubhindi.link/wp-json/wp/v2/search"
+    assert call[1] == "https://www.animedubhindi.one/wp-json/wp/v2/search"
     assert call[2]["params"] == {"search": "naruto shippuden", "per_page": 100}
 
     fallback_client = AnimeDubHindiClient()
@@ -606,7 +606,7 @@ def test_animedubhindi_search_rest_and_html_fallback():
     ])
     results2 = fallback_client.search("naruto shippuden")
     assert len(results2) == 1
-    assert results2[0]["url"] == "https://www.animedubhindi.link/naruto-shippuden-season-1/"
+    assert results2[0]["url"] == "https://www.animedubhindi.one/naruto-shippuden-season-1/"
     assert results2[0]["poster"] == "https://img.example/adh2.jpg"
 
 
@@ -1672,3 +1672,186 @@ def test_toonanime_episode_sources_and_resolve():
     assert result["episode"] == 1
     assert result["series_url"] == series_url
     assert result["episode_url"] == episode_url
+
+
+def test_hubcloud_skips_js_decoy_and_403_worker_and_falls_back_to_tbox():
+    from api._web_common import resolve_hubcloud
+
+    hc_url = "https://hubcloud.mov/drive/abc123"
+    gen_url = "https://gamerxyt.com/hubcloud.php?host=hubcloud&id=abc123&token=tok"
+    tbox_url = "https://hubcloud.mov/drive/zd/TBOXTOK"
+    worker_url = "https://ddl2.example.workers.dev/file.mkv.zip"
+
+    gen_html = f"""
+    <html>
+      <a id="pxl-1" href="https://pixeldrain.dev/u/DECOY">Pixeldrain</a>
+      <a href="https://bad.workers.dev/expired">Download File</a>
+      <a href="{tbox_url}">Download [TBOX Server]</a>
+      <script>
+        var pxl = "https://pixeldrain.dev/u/REAL404";
+        document.getElementById('pxl-1').href = pxl;
+      </script>
+    </html>
+    """
+    tbox_html = f"""
+    <script>
+      var T = "TBOXTOK";
+      var S = {{"name":"Show.S01E01.1080p.mkv","size":927379728,"state":"ready","link":"{worker_url}","links":["{worker_url}"]}};
+    </script>
+    """
+    sess = FakeSession(get_routes=[
+        (hc_url, FakeResponse(text=f'<a href="{gen_url}">Gen</a>', url=hc_url)),
+        (gen_url, FakeResponse(text=gen_html, url=gen_url)),
+        ("pixeldrain.dev/api/file/REAL404/info", FakeResponse(status_code=404)),
+        ("pixeldrain.dev/api/file/REAL404?download", FakeResponse(status_code=404)),
+        ("bad.workers.dev/expired", FakeResponse(status_code=403, text="Access Denied")),
+        (tbox_url, FakeResponse(text=tbox_html, url=tbox_url)),
+        (worker_url, FakeResponse(
+            status_code=206,
+            headers={"Content-Type": "application/x-zip", "Content-Range": "bytes 0-127/927521647"},
+            content=b"PK\x03\x04test",
+        )),
+    ])
+    res = resolve_hubcloud(sess, hc_url)
+    assert res["playable"] is True
+    assert res["url"] == worker_url
+    assert res["server"] == "HubCloud (TBOX)"
+    assert res["archive"] == "zip"
+    assert res["filename"] == "Show.S01E01.1080p.mkv"
+    assert not any("DECOY" in call[1] for call in sess.calls)
+
+
+def test_4khdhub_hubdrive_guards_non_path_error_string():
+    client = FourKHDHubClient()
+    hd_url = "https://hubdrive.blog/file/12345"
+    client.session = FakeSession(
+        get_routes=[(hd_url, FakeResponse(text="<html><body>no link</body></html>", url=hd_url))],
+        post_routes=[("ajax.php?ajax=direct-download", FakeResponse(payload={
+            "file": "We couldn't generate a direct download link. Please try [Hubcloud Server]."
+        }))],
+    )
+    assert client._resolve_hubdrive(hd_url, "https://4khdhub.lol/") is None
+
+
+def test_4khdhub_prefers_smaller_oversized_movie_and_supports_4k_fallback():
+    series_url = "https://4khdhub.lol/demo-movie-1/"
+    big_url = "https://hubcloud.mov/drive/big29gb"
+    small_url = "https://hubcloud.mov/drive/small2600mb"
+    gen_small = "https://gamerxyt.com/hubcloud.php?id=small2600mb"
+    direct = "https://cdn.example.r2.dev/demo.mkv"
+    html = f"""
+    <html><h1>Demo Movie</h1>
+      <div class="episode-download-item">
+        <div class="episode-file-title">Demo.Movie.1080p.BluRay.REMUX.H.264.mkv</div>
+        <div class="episode-file-info">29.8 GB</div>
+        <a href="{big_url}">Download HubCloud</a>
+      </div>
+      <div class="episode-download-item">
+        <div class="episode-file-title">Demo.Movie.1080p.BluRay.x265.mkv</div>
+        <div class="episode-file-info">2.6 GB</div>
+        <a href="{small_url}">Download HubCloud</a>
+      </div>
+    </html>
+    """
+    client = FourKHDHubClient()
+    client.session = FakeSession(get_routes=[
+        (series_url, FakeResponse(text=html, url=series_url)),
+        (small_url, FakeResponse(text=f'<a href="{gen_small}">Gen</a>', url=small_url)),
+        (gen_small, FakeResponse(text=f'<a href="{direct}">Direct</a>', url=gen_small)),
+        (direct, FakeResponse(
+            status_code=206,
+            headers={"Content-Type": "video/x-matroska", "Content-Range": "bytes 0-127/1000"},
+            content=b"\x1aE\xdf\xa3",
+        )),
+    ])
+    res = client.resolve_episode("Demo Movie", 1, 1, "4K", series_url=series_url)
+    assert res is not None
+    assert res["playable"] is True
+    assert res["url"] == direct
+    assert res["target_url"] == small_url
+    assert not any("big29gb" in c[1] for c in client.session.calls)
+
+
+def test_toonflix_supports_drive_toonflix_me_and_parses_season():
+    post_url = "https://toonflix.me/naruto-shippuden-season-18/"
+    payload = b64("anime=Naruto+Shippuden&s=18&ep=05&lang=Hindi")
+    drive_url = f"https://drive.toonflix.me/index.php?data={payload}"
+    client = ToonFlixClient(allow_non_4k=True)
+    client.session = FakeSession(get_routes=[
+        (post_url, FakeResponse(text=f'<html><h1>Naruto S18</h1><a href="{drive_url}">WATCH/DOWNLOAD</a></html>', url=post_url)),
+        (drive_url, FakeResponse(status_code=403, text="<html><title>Just a moment...</title></html>", url=drive_url)),
+    ])
+    post = client.get_post(post_url)
+    assert post["gated"] is False
+    assert len(post["episodes"]) == 1
+    assert post["episodes"][0]["season"] == 18
+    assert post["episodes"][0]["episode"] == 5
+    drive = client.get_drive(drive_url)
+    assert drive["gated"] is True
+    assert drive["gate"] == "Cloudflare challenge"
+
+
+def test_toonworld4all_falls_through_dead_encode_to_working_encode():
+    post_url = "https://toonworld4all.me/demo-season-1/"
+    arch_url = "https://archive.toonworld4all.me/episode/demo-1x1"
+    red_dead = "https://archive.toonworld4all.me/redirect/dead1"
+    red_live = "https://archive.toonworld4all.me/redirect/live2"
+    hc_dead = "https://hubcloud.mov/drive/dead1"
+    hc_live = "https://hubcloud.mov/drive/live2"
+    gen_live = "https://gamerxyt.com/hubcloud.php?id=live2"
+    direct = "https://cdn.example.r2.dev/ep1.mkv"
+    arch_props = {
+        "data": {
+            "data": {
+                "encodes": [
+                    {"resolution": "1080p", "codec": "x264", "readable": {"codec": "1080p x264", "size": "300 MB"},
+                     "files": [{"host": "HubCloud", "link": "/redirect/dead1"}]},
+                    {"resolution": "1080p", "codec": "hevc", "readable": {"codec": "1080p HEVC 10bit", "size": "250 MB"},
+                     "files": [{"host": "HubCloud", "link": "/redirect/live2"}]},
+                ]
+            }
+        }
+    }
+    client = ToonWorld4AllClient()
+    client.session = FakeSession(get_routes=[
+        ("?s=", FakeResponse(text=f'<article><h2><a href="{post_url}">Demo Season 1</a></h2></article>')),
+        (post_url, FakeResponse(text=f'<div class="entry-content"><a href="{arch_url}">1x1</a></div>', url=post_url)),
+        (arch_url, FakeResponse(text=f'<script>window.__PROPS__ = {json.dumps(arch_props)};</script>', url=arch_url)),
+        (red_dead, FakeResponse(text=f'<script>window.__PROPS__ = {json.dumps({"link": {"domain": "https://hubcloud.mov/video/", "hidden": "dead1"}})};</script>', url=red_dead)),
+        (hc_dead, FakeResponse(status_code=404)),
+        (red_live, FakeResponse(text=f'<script>window.__PROPS__ = {json.dumps({"link": {"domain": "https://hubcloud.mov/video/", "hidden": "live2"}})};</script>', url=red_live)),
+        (hc_live, FakeResponse(text=f'<a href="{gen_live}">Gen</a>', url=hc_live)),
+        (gen_live, FakeResponse(text=f'<a href="{direct}">Direct</a>', url=gen_live)),
+        (direct, FakeResponse(
+            status_code=206,
+            headers={"Content-Type": "video/x-matroska", "Content-Range": "bytes 0-127/1000"},
+            content=b"\x1aE\xdf\xa3",
+        )),
+    ])
+    res = client.resolve_episode("Demo", 1, 1, "1080p")
+    assert res is not None
+    assert res["playable"] is True
+    assert res["url"] == direct
+    assert res["detected_quality"] == "1080p HEVC 10bit"
+
+
+def test_animedekho_watch_returns_clean_gated_dict_on_too_fast_403():
+    from api.animedekho_client import AnimeDekhoClient
+
+    client = AnimeDekhoClient(nonce="testnonce")
+    gate_url = "https://animedekho.tv/?dgt_gate=1&next=https%3A%2F%2Fanimedekho.tv%2Fep%2F1"
+    verify_url = "https://animedekho.tv/?dgt_verify=1&t=abc"
+    client.session = FakeSession(
+        get_routes=[
+            (gate_url, FakeResponse(text=f'<input type="hidden" name="shortlink" value="{verify_url}">')),
+            (verify_url, FakeResponse(status_code=403, text="<html>That was too fast. Please complete the ad step first.</html>")),
+        ],
+        post_routes=[
+            ("/wp-json/dgt/v1/watch", FakeResponse(payload={"gated": True, "gate": gate_url, "hours": 24})),
+        ],
+    )
+    res = client.get_watch_sources(1, 2, referer="https://animedekho.tv/episode/demo-1x1/")
+    assert res["gated"] is True
+    assert res["gate_url"] == gate_url
+    assert res["sources"] == []
+    assert "too fast" in res["error"].lower() or "ad-gate" in res["error"].lower()

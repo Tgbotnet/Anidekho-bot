@@ -72,16 +72,9 @@ class DeadToonsExtractor:
     def _sync_search(self, query: str) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import clean_search_query
         domains.live_base(self, "deadtoons")
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
-        # Strip stray brackets/quotes — a query like "Solo Leveling (" returns
-        # far fewer (or zero) results than the clean title.
-        search_query = re.sub(r"^[\s([{\"'`]+|[\s)\]}\"'`]+$", "", search_query).strip() or search_query
+        search_query = clean_search_query(query)
 
         # Primary: DeadBase public JSON API (fast, structured, immune to Next.js HTML changes)
         try:

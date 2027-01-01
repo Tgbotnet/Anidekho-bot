@@ -252,13 +252,12 @@ class ToonWorld4AllClient:
             return q == "1080p" and enhanced and mb is not None and 850 <= mb <= 2600
         return q == want
 
-    def select_encode(self, encodes: List[Dict[str, Any]], quality_pref: str) -> Optional[Dict[str, Any]]:
+    def select_encodes(self, encodes: List[Dict[str, Any]], quality_pref: str) -> List[Dict[str, Any]]:
         want = detect_quality(quality_pref)
         matching = [e for e in encodes if self._encode_matches(e, quality_pref)]
         if not matching:
-            return None
+            return []
         if want == "1080p":
-            # Prefer standard x264 over HEVC/HQ when both exist for the same resolution.
             matching.sort(key=lambda e: (
                 0 if "x264" in (e.get("display_codec") or "").lower() else 1,
                 0 if "hq" not in (e.get("display_codec") or "").lower() else 1,
@@ -268,7 +267,11 @@ class ToonWorld4AllClient:
                 0 if "10bit" in (e.get("display_codec") or "").lower()
                 and any(k in (e.get("display_codec") or "").lower() for k in ("x265", "hevc")) else 1,
             ))
-        return matching[0]
+        return matching
+
+    def select_encode(self, encodes: List[Dict[str, Any]], quality_pref: str) -> Optional[Dict[str, Any]]:
+        matching = self.select_encodes(encodes, quality_pref)
+        return matching[0] if matching else None
 
     @staticmethod
     def _size_mb(enc: Dict[str, Any]) -> Optional[float]:
@@ -374,30 +377,58 @@ class ToonWorld4AllClient:
                 "archive_url": archive_url, "season": season, "episode": episode,
                 "poster": post.get("poster") or target.get("poster"),
             }
-        enc = self.select_encode(archive.get("encodes") or [], quality_pref)
-        if not enc:
+        matching_encodes = self.select_encodes(archive.get("encodes") or [], quality_pref)
+        if not matching_encodes:
             return None
 
         host_rank = {"hubcloud": 0, "gdflix": 1, "filepress": 2, "mega": 3}
-        files = sorted(
-            enc.get("files") or [],
-            key=lambda f: host_rank.get(str(f.get("host") or "").lower(), 9),
-        )
         gated_candidate: Optional[Dict[str, Any]] = None
-        q_name = detect_quality(enc.get("resolution") or enc.get("display_codec") or "")
-        for f in files[:4]:
-            redirect_url = absolute_url(archive["url"], f.get("link") or "")
-            red = self.resolve_redirect(redirect_url, referer=archive["url"])
-            candidate_url = red.get("url")
-            if candidate_url:
-                resolved = resolve_hubcloud(self.session, candidate_url, referer=redirect_url)
-                if resolved.get("url") and (resolved.get("playable") or resolved.get("status") in (200, 206)
-                                             or "pixeldrain" in str(resolved.get("url")).lower()):
-                    return {
-                        "url": resolved.get("url"),
-                        "filename": resolved.get("filename") or resolved.get("name"),
-                        "size": resolved.get("size"),
-                        "playable": bool(resolved.get("playable")),
+        for enc in matching_encodes:
+            files = sorted(
+                enc.get("files") or [],
+                key=lambda f: host_rank.get(str(f.get("host") or "").lower(), 9),
+            )
+            q_name = detect_quality(enc.get("resolution") or enc.get("display_codec") or "")
+            for f in files[:4]:
+                redirect_url = absolute_url(archive["url"], f.get("link") or "")
+                red = self.resolve_redirect(redirect_url, referer=archive["url"])
+                candidate_url = red.get("url")
+                if candidate_url:
+                    resolved = resolve_hubcloud(self.session, candidate_url, referer=redirect_url)
+                    if resolved.get("url") and (resolved.get("playable") or resolved.get("status") in (200, 206)
+                                                 or "pixeldrain" in str(resolved.get("url")).lower()):
+                        return {
+                            "url": resolved.get("url"),
+                            "filename": resolved.get("filename") or resolved.get("name"),
+                            "size": resolved.get("size"),
+                            "playable": bool(resolved.get("playable")),
+                            "quality": q_name,
+                            "requested_quality": quality_pref,
+                            "detected_quality": enc.get("display_codec") or q_name,
+                            "verified_quality": q_name,
+                            "size_mb": self._size_mb(enc),
+                            "source": SOURCE_NAME,
+                            "server": f"ToonWorld4All ({f.get('host')})",
+                            "host": f.get("host"),
+                            "referer": archive["url"],
+                            "poster": post.get("poster") or target.get("poster"),
+                            "season": season,
+                            "episode": episode,
+                            "post_url": post_url,
+                            "archive_url": archive["url"],
+                            "redirect_url": redirect_url,
+                            "hubcloud_url": candidate_url,
+                            "raw_url": candidate_url,
+                            "resolved": resolved,
+                        }
+                    gated_candidate = gated_candidate or {
+                        "url": candidate_url,
+                        "playable": False,
+                        "gated": True,
+                        "gate": "HubCloud link unavailable",
+                        "gate_url": red.get("destination"),
+                        "destination": red.get("destination"),
+                        "error": resolved.get("error") or "HubCloud mirror returned 404",
                         "quality": q_name,
                         "requested_quality": quality_pref,
                         "detected_quality": enc.get("display_codec") or q_name,
@@ -417,59 +448,32 @@ class ToonWorld4AllClient:
                         "raw_url": candidate_url,
                         "resolved": resolved,
                     }
-                gated_candidate = gated_candidate or {
-                    "url": candidate_url,
-                    "playable": False,
-                    "gated": True,
-                    "gate": "HubCloud link unavailable",
-                    "gate_url": red.get("destination"),
-                    "destination": red.get("destination"),
-                    "error": resolved.get("error") or "HubCloud mirror returned 404",
-                    "quality": q_name,
-                    "requested_quality": quality_pref,
-                    "detected_quality": enc.get("display_codec") or q_name,
-                    "verified_quality": q_name,
-                    "size_mb": self._size_mb(enc),
-                    "source": SOURCE_NAME,
-                    "server": f"ToonWorld4All ({f.get('host')})",
-                    "host": f.get("host"),
-                    "referer": archive["url"],
-                    "poster": post.get("poster") or target.get("poster"),
-                    "season": season,
-                    "episode": episode,
-                    "post_url": post_url,
-                    "archive_url": archive["url"],
-                    "redirect_url": redirect_url,
-                    "hubcloud_url": candidate_url,
-                    "raw_url": candidate_url,
-                    "resolved": resolved,
-                }
-            elif red.get("gated"):
-                gated_candidate = gated_candidate or {
-                    "url": None,
-                    "playable": False,
-                    "gated": True,
-                    "gate": red.get("gate") or "shortener gate",
-                    "gate_url": red.get("gate_url") or red.get("destination"),
-                    "destination": red.get("destination"),
-                    "error": f"Final mirror is behind {red.get('gate') or 'a shortener'}",
-                    "quality": q_name,
-                    "requested_quality": quality_pref,
-                    "detected_quality": enc.get("display_codec") or q_name,
-                    "verified_quality": q_name,
-                    "size_mb": self._size_mb(enc),
-                    "source": SOURCE_NAME,
-                    "server": f"ToonWorld4All ({f.get('host')})",
-                    "host": f.get("host"),
-                    "referer": archive["url"],
-                    "poster": post.get("poster") or target.get("poster"),
-                    "season": season,
-                    "episode": episode,
-                    "post_url": post_url,
-                    "archive_url": archive["url"],
-                    "redirect_url": redirect_url,
-                    "raw_url": redirect_url,
-                }
+                elif red.get("gated"):
+                    gated_candidate = gated_candidate or {
+                        "url": None,
+                        "playable": False,
+                        "gated": True,
+                        "gate": red.get("gate") or "shortener gate",
+                        "gate_url": red.get("gate_url") or red.get("destination"),
+                        "destination": red.get("destination"),
+                        "error": f"Final mirror is behind {red.get('gate') or 'a shortener'}",
+                        "quality": q_name,
+                        "requested_quality": quality_pref,
+                        "detected_quality": enc.get("display_codec") or q_name,
+                        "verified_quality": q_name,
+                        "size_mb": self._size_mb(enc),
+                        "source": SOURCE_NAME,
+                        "server": f"ToonWorld4All ({f.get('host')})",
+                        "host": f.get("host"),
+                        "referer": archive["url"],
+                        "poster": post.get("poster") or target.get("poster"),
+                        "season": season,
+                        "episode": episode,
+                        "post_url": post_url,
+                        "archive_url": archive["url"],
+                        "redirect_url": redirect_url,
+                        "raw_url": redirect_url,
+                    }
         return gated_candidate
 
     def close(self) -> None:

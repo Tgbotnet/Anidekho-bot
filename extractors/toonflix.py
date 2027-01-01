@@ -24,11 +24,19 @@ def _get_scraper() -> requests.Session:
     return get_shared_scraper()
 
 
+_DRIVE_HOST_RE = re.compile(r"https?://drive\.toonflix\.[a-z]+/", re.I)
+_EXCLUDED_PATHS = (
+    "/about-us", "/contact-us", "/disclaimer", "/dmca",
+    "/privacy-policy", "/terms-conditions", "/all-anime-list",
+    "/upcoming-anime-episodes-schedule",
+)
+
+
 class ToonflixExtractor:
     """Extracts high-speed video streams and 4K media from ToonFlix."""
 
     def __init__(self):
-        self._base_url = "https://toonflix.in"
+        self._base_url = "https://toonflix.me"
 
     def _get_scraper(self) -> requests.Session:
         return _get_scraper()
@@ -43,17 +51,25 @@ class ToonflixExtractor:
         s = _get_scraper()
         from extractors import domains
         domains.live_base(self, "toonflix")
-        url = f"{self._base_url}/?s={quote_plus(query)}"
-        try:
-            r = s.get(url, timeout=15)
-            if r.status_code != 200:
-                return []
-            return parse_wordpress_articles(
-                r.text, source_name="ToonFlix", base_url=self._base_url, include_source=False,
-            )
-        except Exception as e:
-            log.warning("ToonFlix search failed for '%s': %s", query, e)
-            return []
+        cleaned = clean_search_query(query)
+        attempts = [cleaned, query]
+        if ":" in cleaned:
+            attempts.append(cleaned.split(":", 1)[0].strip())
+        for q in dict.fromkeys(a for a in attempts if a):
+            url = f"{self._base_url}/?s={quote_plus(q)}"
+            try:
+                r = s.get(url, timeout=15)
+                if r.status_code != 200:
+                    continue
+                results = parse_wordpress_articles(
+                    r.text, source_name="ToonFlix", base_url=self._base_url,
+                    exclude_href_parts=_EXCLUDED_PATHS, include_source=False,
+                )
+                if results:
+                    return results
+            except Exception as e:
+                log.warning("ToonFlix search failed for '%s': %s", q, e)
+        return []
 
     async def get_recent(self, page: int = 1) -> list[dict]:
         """Fetch recently released anime from ToonFlix."""
@@ -146,7 +162,7 @@ class ToonflixExtractor:
         drive_url = None
         for a in soup_page.find_all("a", href=True):
             href = _normalize_drive_url(a["href"])
-            if "drive.toonflix.in" in href and "data=" in href:
+            if _DRIVE_HOST_RE.search(href) and "data=" in href:
                 raw = href.split("data=")[1].split("&")[0]
                 try:
                     dec = base64.b64decode(raw + "===").decode("utf-8", errors="ignore")
@@ -163,7 +179,7 @@ class ToonflixExtractor:
 
         if not drive_url:
             # Check if there are other episode links on page
-            all_drive = [_normalize_drive_url(a["href"]) for a in soup_page.find_all("a", href=True) if "drive.toonflix.in" in a["href"]]
+            all_drive = [_normalize_drive_url(a["href"]) for a in soup_page.find_all("a", href=True) if _DRIVE_HOST_RE.search(a["href"])]
             if len(all_drive) >= episode:
                 drive_url = all_drive[episode - 1]
 
@@ -171,10 +187,11 @@ class ToonflixExtractor:
             log.info("ToonFlix: Episode %d not found on %s", episode, target_page_url)
             return None
 
-        # Step 4: Visit drive.toonflix.in/index.php
+        # Step 4: Visit drive.toonflix.<tld>/index.php
         try:
-            s.cookies.set("toon_short_count", "3", domain="drive.toonflix.in")
-            s.cookies.set("tf_sys_pref", "12h", domain="drive.toonflix.in")
+            drive_host = urlparse(drive_url).netloc or "drive.toonflix.me"
+            s.cookies.set("toon_short_count", "3", domain=drive_host)
+            s.cookies.set("tf_sys_pref", "12h", domain=drive_host)
             r_drive = s.get(drive_url, headers={"Referer": target_page_url}, timeout=15)
             if r_drive.status_code != 200:
                 return None

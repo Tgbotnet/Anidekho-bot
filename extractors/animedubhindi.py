@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 
 log = logging.getLogger(__name__)
 
-BASE_URL = "https://www.animedubhindi.link"
+BASE_URL = "https://www.animedubhindi.one"
 
 
 def _get_scraper():
@@ -42,14 +42,10 @@ class AnimeDubHindiExtractor:
     def _sync_search(self, query: str) -> list[dict]:
         s = _get_scraper()
         from extractors import domains
+        from extractors._base import clean_search_query, is_sidebar_or_chrome
         domains.live_base(self, "animedubhindi", attr="base_url")
-        # Clean season suffix and special chars for WordPress search so all seasons are retrieved
-        clean = re.sub(
-            r"(?i)\s*(—|-|season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu|uncensored|episodes).*$",
-            "",
-            query,
-        ).strip()
-        search_query = clean or query
+        # Clean source tags, diacritics, season suffixes, and special chars
+        search_query = clean_search_query(query)
         clean_q = re.sub(r"[’'\"\-_:!?]+", " ", search_query).strip()
         clean_q = re.sub(r"\s+", " ", clean_q)
         search_url = f"{self.base_url}/?s={quote_plus(clean_q)}"
@@ -63,12 +59,19 @@ class AnimeDubHindiExtractor:
             results = []
             seen_urls = set()
 
-            # Issue #34: read the *headings* first. Walking every anchor on
-            # the page used to return nav/footer junk ("Watch online", …) as
-            # the top hit, which made this source look broken to users.
-            anchors = soup.select("article h2 a[href], article h3 a[href], h2 a[href], h3 a[href]")
+            # Read <article> headings first so sidebar filter headings
+            # ("Language", "Genres") are never returned on empty searches.
+            anchors = [
+                a for a in soup.select("article h2 a[href], article h3 a[href]")
+                if not is_sidebar_or_chrome(a)
+            ]
             if not anchors:
-                anchors = soup.find_all("a", href=True)
+                anchors = [
+                    a for a in soup.select("h2 a[href], h3 a[href]")
+                    if not is_sidebar_or_chrome(a)
+                ]
+            if not anchors:
+                anchors = [a for a in soup.find_all("a", href=True) if not is_sidebar_or_chrome(a)]
 
             # Inspect post entries
             for a in anchors:
@@ -79,10 +82,10 @@ class AnimeDubHindiExtractor:
                     continue
 
                 title = a.get_text(" ", strip=True) or (a.get("title") or "").strip()
-                # Skip navigation links
+                # Skip navigation / filter links
                 if not title or len(title) < 4:
                     continue
-                if any(bad in title.lower() for bad in ("home", "contact", "telegram", "author", "dmca", "privacy", "category", "tag", "schedule")):
+                if any(bad in title.lower() for bad in ("home", "contact", "telegram", "author", "dmca", "privacy", "category", "tag", "schedule", "language", "genres", "filter")):
                     continue
                 if any(bad in href.lower() for bad in ("/author/", "/category/", "/tag/", "/contact", "/page/", "schedule.php")):
                     continue

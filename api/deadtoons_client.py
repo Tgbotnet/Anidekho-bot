@@ -443,6 +443,7 @@ class DeadToonsClient:
             servers.sort(key=lambda s: next(
                 (v for k, v in order.items() if k in (s.get("name") or "").lower()), 9))
             raw_q = chosen.get("quality", "")
+            fallback_result: Optional[Dict[str, Any]] = None
             for srv in servers:
                 lsid = srv.get("link_server_id")
                 if not lsid:
@@ -456,7 +457,7 @@ class DeadToonsClient:
                 if not poster and isinstance(data.get("img"), dict):
                     poster = data["img"].get("high") or data["img"].get("mid")
                 q_name = detect_quality(raw_q)
-                return {
+                item = {
                     "url": final_url,
                     "filename": resolved.get("filename") or resolved.get("name"),
                     "size": resolved.get("size"),
@@ -477,6 +478,12 @@ class DeadToonsClient:
                     "raw_url": unlocked,
                     "resolved": resolved,
                 }
+                if resolved.get("playable") or resolved.get("status") in (200, 206):
+                    return item
+                if fallback_result is None:
+                    fallback_result = item
+            if fallback_result is not None:
+                return fallback_result
         return None
 
     def close(self) -> None:

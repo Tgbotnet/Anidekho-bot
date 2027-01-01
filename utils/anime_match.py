@@ -18,7 +18,33 @@ _STOP = {
     "multi", "audio", "multi-audio", "multiaudio", "the", "a", "an",
     "tamil", "telugu", "uncensored", "complete", "batch", "all",
     "tv", "show", "series", "movie", "part", "cour", "subbed",
+    "official", "uncut", "remastered",
 }
+
+_SOURCE_TAG_RE = re.compile(
+    r"\s*\[(?:"
+    r"animedekho|animedrive|animedubhindi|deadtoons|fourkhdhub|4khdhub|"
+    r"rareanimes|toonflix|toonworld4all|toono|toonanime|multisource"
+    r")\]\s*$",
+    re.I,
+)
+_NOISE_PAREN_RE = re.compile(
+    r"\s*\((?:official|uncut|hindi(?:\s+dub(?:bed)?)?|dub(?:bed)?|sub(?:bed)?|"
+    r"multi[\s-]?audio|dual[\s-]?audio|english|japanese|tamil|telugu)\)\s*",
+    re.I,
+)
+
+
+def strip_source_tags(title: str) -> str:
+    """Strip trailing ``[SourceName]`` badges and release noise like ``(Official)``."""
+    s = str(title or "").strip()
+    while True:
+        nxt = _SOURCE_TAG_RE.sub("", s).strip()
+        if nxt == s:
+            break
+        s = nxt
+    s = _NOISE_PAREN_RE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
 
 
 _LISTICLE_RE = re.compile(
@@ -49,24 +75,25 @@ def _fold_ascii(text: str) -> str:
 
 
 def normalize_tokens(title: str) -> set[str]:
-    folded = _fold_ascii(title).lower()
+    folded = _fold_ascii(strip_source_tags(title)).lower()
     toks = re.sub(r"[^a-z0-9 ]", " ", folded).split()
     return {t for t in toks if len(t) > 2 and t not in _STOP}
 
 
 def _ordered_significant_tokens(title: str) -> list[str]:
-    folded = _fold_ascii(title).lower()
+    folded = _fold_ascii(strip_source_tags(title)).lower()
     toks = re.sub(r"[^a-z0-9 ]", " ", folded).split()
     return [t for t in toks if len(t) > 2 and t not in _STOP and t not in _METADATA_NOISE]
 
 
 def is_confident_match(query: str, candidate_title: str, candidate_url: str = "") -> bool:
     """Return True only for a confident anime-title match (V3 #5)."""
-    q_toks = normalize_tokens(query)
+    q_clean = strip_source_tags(query)
+    q_toks = normalize_tokens(q_clean)
     if not q_toks:
         return False
     c_blob = _fold_ascii(f"{candidate_title} {candidate_url}").lower()
-    if _LISTICLE_RE.search(c_blob) and not _LISTICLE_RE.search(_fold_ascii(query or "").lower()):
+    if _LISTICLE_RE.search(c_blob) and not _LISTICLE_RE.search(_fold_ascii(q_clean).lower()):
         return False
     c_toks = normalize_tokens(candidate_title + " " + candidate_url)
     overlap = q_toks & c_toks
@@ -92,7 +119,23 @@ def is_confident_match(query: str, candidate_title: str, candidate_url: str = ""
         return len(overlap) == 2
 
     # 3+ token queries: require at least 60% token overlap (minimum 2).
-    return len(overlap) >= 2 and (len(overlap) * 5 >= len(q_toks) * 3)
+    if len(overlap) >= 2 and (len(overlap) * 5 >= len(q_toks) * 3):
+        return True
+
+    # Bilingual colon titles (e.g. "Demon Slayer: Kimetsu no Yaiba" vs
+    # "Demon Slayer Season 1 Hindi Dubbed"): allow exact match on the main
+    # prefix before ':' when it has >= 2 significant tokens and the candidate
+    # doesn't introduce a different subtitle of its own.
+    if ":" in q_clean:
+        prefix = q_clean.split(":", 1)[0].strip()
+        p_toks = normalize_tokens(prefix)
+        if len(p_toks) >= 2 and p_toks.issubset(c_toks):
+            c_title_only = _ordered_significant_tokens(candidate_title.split(":", 1)[0] if ":" in candidate_title else candidate_title)
+            p_ordered = _ordered_significant_tokens(prefix)
+            if p_ordered and c_title_only[: len(p_ordered)] == p_ordered:
+                if len(c_title_only) == len(p_ordered):
+                    return True
+    return False
 
 
 def is_movie_candidate(title: str = "", url: str = "") -> bool:

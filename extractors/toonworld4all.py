@@ -40,21 +40,26 @@ class ToonWorld4AllExtractor:
         from extractors._base import clean_search_query, parse_wordpress_articles
         domains.live_base(self, "toonworld4all")
         search_query = clean_search_query(query)
-        url = f"{self._base_url}/?s={quote_plus(search_query)}"
-
-        try:
-            r = s.get(url, timeout=12)
-            if r.status_code != 200:
-                return []
-            return parse_wordpress_articles(
-                r.text,
-                source_name="ToonWorld4All",
-                base_url=self._base_url,
-                exclude_href_parts=("how-to-download", "anime-shows-list"),
-            )
-        except Exception as e:
-            log.warning("ToonWorld4All search failed for '%s': %s", query, e)
-            return []
+        attempts = [search_query]
+        if ":" in search_query:
+            attempts.append(search_query.split(":", 1)[0].strip())
+        for q in dict.fromkeys(a for a in attempts if a):
+            url = f"{self._base_url}/?s={quote_plus(q)}"
+            try:
+                r = s.get(url, timeout=12)
+                if r.status_code != 200:
+                    continue
+                items = parse_wordpress_articles(
+                    r.text,
+                    source_name="ToonWorld4All",
+                    base_url=self._base_url,
+                    exclude_href_parts=("how-to-download", "anime-shows-list"),
+                )
+                if items:
+                    return items
+            except Exception as e:
+                log.warning("ToonWorld4All search failed for '%s': %s", q, e)
+        return []
 
     async def get_recent(self, page: int = 1) -> list[dict]:
         """Fetch recently released anime from ToonWorld4All."""

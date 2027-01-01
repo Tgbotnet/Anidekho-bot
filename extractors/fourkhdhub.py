@@ -167,13 +167,14 @@ class FourKHDHubExtractor:
 
     def _sync_search(self, query: str) -> list[dict]:
         from extractors import domains
+        from extractors._base import clean_search_query
         domains.live_base(self, "4khdhub")
         s = _get_scraper()
-        clean = re.sub(
-            r"(?i)\s*(season\s*\d+|s\d+|hindi|dubbed|multi-audio|tamil|telugu|uncensored|episodes).*$",
-            "", query,
-        ).strip()
-        for q in dict.fromkeys([clean or query, query]):
+        clean = clean_search_query(query)
+        attempts = [clean, query]
+        if ":" in clean:
+            attempts.append(clean.split(":", 1)[0].strip())
+        for q in dict.fromkeys(a for a in attempts if a):
             try:
                 r = s.get(f"{self._base_url}/?s={quote_plus(q)}", timeout=20)
                 if r.status_code != 200:
@@ -367,7 +368,8 @@ class FourKHDHubExtractor:
         if not results:
             return None
 
-        from utils.anime_match import rank_series_candidates, normalize_tokens
+        from utils.anime_match import rank_series_candidates, normalize_tokens, strip_source_tags
+        anime_title = strip_source_tags(anime_title)
         # 4KHDHub often lists all seasons on one `-series-` page without a
         # season number in the title, while movies have `-movie-` / `The Movie`.
         ranked = rank_series_candidates(results, anime_title, season)

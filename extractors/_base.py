@@ -39,9 +39,13 @@ def get_shared_scraper(*, refresh: bool = False) -> requests.Session:
 
 
 def clean_search_query(query: str) -> str:
-    """Strip season/language/quality tags from a search query while keeping a fallback."""
-    cleaned = _QUERY_NOISE_RE.sub("", str(query or "")).strip(" -–—:([")
-    return cleaned or str(query or "").strip()
+    """Strip source badges, noise tags, diacritics, and season/language suffixes."""
+    from utils.anime_match import _fold_ascii, strip_source_tags
+    raw = _fold_ascii(strip_source_tags(str(query or "")))
+    cleaned = _QUERY_NOISE_RE.sub("", raw).strip(" -–—:([")
+    cleaned = re.sub(r"^[\s([{\"'`]+|[\s)\]}\"'`]+$", "", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or raw.strip()
 
 
 def extract_poster_url(container, base_url: str = "") -> str:

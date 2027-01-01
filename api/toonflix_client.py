@@ -51,7 +51,8 @@ from ._web_common import (
     rank_candidates,
 )
 
-DEFAULT_BASE_URL = "https://toonflix.in"
+DEFAULT_BASE_URL = "https://toonflix.me"
+_DRIVE_HOST_RE = re.compile(r"https?://drive\.toonflix\.[a-z]+/", re.I)
 SOURCE_NAME = "ToonFlix"
 
 
@@ -157,11 +158,13 @@ class ToonFlixClient:
         fallback_links: List[str] = []
         for a in soup.find_all("a", href=True):
             href = absolute_url(page_url, a["href"])
-            if "drive.toonflix.in" not in href:
+            if not _DRIVE_HOST_RE.search(href):
                 continue
             fallback_links.append(href)
             dec = self.decode_drive_payload(href) or ""
             ep_match = re.search(r"ep=(\d+)", dec)
+            s_match = re.search(r"(?:^|&)s=(\d+)", dec)
+            season_num = int(s_match.group(1)) if s_match else 1
             if ep_match:
                 ep_num = int(ep_match.group(1))
             elif "type=movie" in dec:
@@ -173,7 +176,7 @@ class ToonFlixClient:
             seen.add(href)
             episodes.append(
                 {
-                    "season": 1,
+                    "season": season_num,
                     "episode": ep_num,
                     "title": f"Episode {ep_num}",
                     "url": href,
@@ -233,7 +236,7 @@ class ToonFlixClient:
         self.session.cookies.set("toon_short_count", "3")
         self.session.cookies.set("tf_sys_pref", "12h")
         r = self._fetch(drive_url)
-        gate = detect_gate(r.text) if r.status_code == 200 else None
+        gate = detect_gate(r.text)
         if gate or r.status_code != 200:
             return {
                 "url": r.url or drive_url,
@@ -273,7 +276,7 @@ class ToonFlixClient:
     def resolve_go(self, drive_url: str, go_path: str) -> Dict[str, Any]:
         go_path = html_lib.unescape(go_path)
         parsed = urlparse(drive_url)
-        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "https://drive.toonflix.in"
+        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "https://drive.toonflix.me"
         full_go = urljoin(origin + "/", go_path)
         if "sys=" not in full_go:
             full_go += ("&" if "?" in full_go else "?") + "sys=12h"

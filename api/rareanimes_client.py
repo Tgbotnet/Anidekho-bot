@@ -40,7 +40,12 @@ from ._web_common import (
     resolve_pixeldrain,
 )
 
-DEFAULT_BASE_URL = "https://www.rareanimes.foo"
+DEFAULT_BASE_URL = "https://www.rareanimes.click"
+FALLBACK_BASE_URLS = (
+    "https://www.rareanimes.click",
+    "https://www.rareanimes.foo",
+    "https://www.rareanimes.mov",
+)
 SOURCE_NAME = "RareAnimes"
 
 
@@ -309,7 +314,10 @@ class RareAnimesClient:
                 # Keep trying until a real destination appears.
                 if not re.search(r"https?://", resolved.get("url") or ""):
                     continue
-            detected_q = detect_quality(f"{ep.get('heading', '')} {link.get('provider', '')} {resolved.get('url', '')}")
+            detected_q = detect_quality(
+                f"{ep.get('heading', '')} {link.get('provider', '')} "
+                f"{resolved.get('filename') or resolved.get('name') or ''} {resolved.get('url', '')}"
+            )
             return {
                 "url": resolved.get("url"),
                 "name": resolved.get("filename") or resolved.get("name"),

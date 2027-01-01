@@ -183,6 +183,7 @@ class AnimeDekhoClient:
         if not nonce:
             raise RuntimeError("DGT config did not contain a REST nonce")
         self.nonce = nonce
+        self.turnstile_key = str(config.get("turnstileKey") or "") or None
         return nonce
 
     def _unlock_gate(self, gate_url: str, referer: Optional[str] = None) -> None:
@@ -205,6 +206,10 @@ class AnimeDekhoClient:
             allow_redirects=False,
             timeout=self.timeout,
         )
+        if verify_response.status_code == 403 and "too fast" in (verify_response.text or "").lower():
+            raise RuntimeError(
+                "AnimeDekho ad-gate rejected fast verification (HTTP 403: complete the ad step / wait required)"
+            )
         if verify_response.status_code not in (200, 301, 302, 303, 307, 308):
             verify_response.raise_for_status()
         if not self.session.cookies.get("dgt_verified", domain=urlparse(self.base_url).hostname):
@@ -453,7 +458,21 @@ class AnimeDekhoClient:
             gate_url = result.get("gate")
             if not gate_url:
                 raise RuntimeError("Watch API returned gated response without gate URL")
-            self._unlock_gate(gate_url, referer=referer)
+            try:
+                self._unlock_gate(gate_url, referer=referer)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "ad-gate rejected" in msg or "did not set dgt_verified" in msg:
+                    return {
+                        "gated": True,
+                        "gate": gate_url,
+                        "gate_url": gate_url,
+                        "turnstile_key": getattr(self, "turnstile_key", None),
+                        "hours": result.get("hours"),
+                        "sources": [],
+                        "error": msg,
+                    }
+                raise
             response = post_watch(True)
             if response.status_code in (401, 403):
                 try:
@@ -649,6 +668,9 @@ def main() -> None:
                 for srv in servers
             ],
             "all_watch_sources": watch_info.get("sources", []),
+            "gated": bool(watch_info.get("gated")),
+            "gate_url": watch_info.get("gate_url") or watch_info.get("gate"),
+            "gate_error": watch_info.get("error"),
             "batch": watch_info.get("batch"),
             "default_stream": stream_info,
         }
