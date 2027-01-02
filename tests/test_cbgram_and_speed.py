@@ -17,9 +17,106 @@ def test_bot_telegram_uses_cbgram_and_exports_helpers():
     assert core["installed"] is True
     assert core["enabled"] is True
     assert os.environ.get("CBGRAM_RUST_CORE") == "1"
+    assert os.environ.get("CBGRAM_DL_MAX_CONNECTIONS") == "16"
+    assert os.environ.get("CBGRAM_DL_POOL_BOT") == "8"
+    assert os.environ.get("CBGRAM_DL_WORKERS_BOT") == "4"
     if sys.platform != "win32":
         assert os.environ.get("CBGRAM_UVLOOP") == "1"
     assert tg.get_max_concurrent_transmissions(16) >= 1
+
+
+@pytest.mark.anyio
+async def test_is_direct_file_url_accepts_content_type_and_cdns():
+    from bot import downloader as dl
+
+    assert dl._is_direct_file_url("https://cdn.example/signed?token=abc", content_type="video/mp4")
+    assert dl._is_direct_file_url("https://cdn.example/blob", content_type="application/octet-stream")
+    assert dl._is_direct_file_url("https://zone.b-cdn.net/stream/file")
+    assert not dl._is_direct_file_url("https://cdn.example/master", content_type="application/vnd.apple.mpegurl")
+    assert not dl._is_direct_file_url("https://cdn.example/video.m3u8", content_type="video/mp4")
+
+
+@pytest.mark.anyio
+async def test_parallel_hls_download_fetches_segments_and_remuxes(tmp_path):
+    from bot import downloader as dl
+
+    playlist = (
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        "#EXT-X-TARGETDURATION:4\n"
+        "#EXTINF:4.0,\nseg0.ts\n"
+        "#EXTINF:4.0,\nseg1.ts\n"
+        "#EXTINF:4.0,\nseg2.ts\n"
+        "#EXT-X-ENDLIST\n"
+    )
+    segs = {
+        "https://cdn.example/hls/seg0.ts": b"SEG0" * 100,
+        "https://cdn.example/hls/seg1.ts": b"SEG1" * 100,
+        "https://cdn.example/hls/seg2.ts": b"SEG2" * 100,
+    }
+    seen_urls = []
+
+    class _Resp:
+        def __init__(self, url: str, body: bytes = b"", text: str = ""):
+            self.status = 200
+            self.url = url
+            self._body = body
+            self._text = text
+
+        async def text(self, errors="ignore"):
+            return self._text
+
+        async def read(self):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _Session:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, url, **kwargs):
+            seen_urls.append(url)
+            if url.endswith("index.m3u8"):
+                return _Resp(url, text=playlist)
+            return _Resp(url, body=segs[url])
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    out = tmp_path / "out.mp4"
+    merged_bytes = []
+
+    async def fake_run_ffmpeg(cmd, **kwargs):
+        ts_in = cmd[cmd.index("-i") + 1]
+        merged_bytes.append(open(ts_in, "rb").read())
+        out.write_bytes(b"MP4OK")
+        return True, []
+
+    with (
+        patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+        patch("aiohttp.ClientSession", _Session),
+        patch("bot.downloader._run_ffmpeg", fake_run_ffmpeg),
+    ):
+        ok = await dl.parallel_hls_download(
+            "https://cdn.example/hls/index.m3u8",
+            str(out),
+            None,
+            "Demo",
+            "1080p",
+            connections=3,
+        )
+
+    assert ok is True
+    assert set(segs.keys()).issubset(set(seen_urls))
+    assert merged_bytes == [segs["https://cdn.example/hls/seg0.ts"] + segs["https://cdn.example/hls/seg1.ts"] + segs["https://cdn.example/hls/seg2.ts"]]
 
 
 def test_create_app_sets_max_concurrent_transmissions(monkeypatch):

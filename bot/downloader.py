@@ -13,7 +13,7 @@ import time
 import uuid
 from glob import escape as glob_escape
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from utils.proxy import aiohttp_proxy_kwargs, get_proxy_url, proxy_environment, should_bypass_proxy
@@ -468,6 +468,10 @@ async def aria2c_download(
     ]
     if referer:
         cmd.extend(["--header", f"Referer: {referer}"])
+        ref_origin = _get_origin(referer)
+        if ref_origin:
+            cmd.extend(["--header", f"Origin: {ref_origin}"])
+    cmd.extend(["--header", "Accept: */*"])
     if get_proxy_url() and not should_bypass_proxy(url):
         cmd.extend(["--all-proxy", get_proxy_url()])
 
@@ -559,21 +563,49 @@ async def aria2c_download(
 # ── Engine 1: Direct HTTP Download (MP4 / Direct Streams) ─────────────
 
 
-_DIRECT_HTTP_CONNECTIONS = max(1, int(os.environ.get("HTTP_DL_CONNECTIONS", "8")))
-_PARALLEL_RANGE_MIN_BYTES = 4 * 1024 * 1024  # 4 MB
+_DIRECT_HTTP_CONNECTIONS = max(1, int(os.environ.get("HTTP_DL_CONNECTIONS", "16")))
+_PARALLEL_RANGE_MIN_BYTES = 2 * 1024 * 1024  # 2 MB
+_PARALLEL_CHUNK_BYTES = max(1, int(os.environ.get("HTTP_DL_CHUNK_MB", "4"))) * 1024 * 1024
+_HLS_PARALLEL_CONNECTIONS = max(1, int(os.environ.get("HLS_DL_CONNECTIONS", "16")))
+_POSIX_PWRITE = getattr(os, "pwrite", None)
 
 
-def _is_direct_file_url(url: str) -> bool:
-    """True for direct HTTP file downloads (MP4/MKV/ZIP/workers/R2/GCS/Pixeldrain)."""
+def _is_direct_file_url(url: str, content_type: str = "") -> bool:
+    """True for direct HTTP file downloads (MP4/MKV/ZIP/CDNs or binary/video Content-Type)."""
     low = (url or "").lower()
+    ctype = (content_type or "").lower()
     if any(m in low for m in (".m3u8", "proxyhls", "playlist", "manifest")):
         return False
+    if "mpegurl" in ctype or "dash+xml" in ctype:
+        return False
+    if ctype and any(
+        ctype.startswith(prefix)
+        for prefix in ("video/", "application/octet-stream", "binary/octet-stream", "application/zip", "application/x-matroska")
+    ):
+        return True
     return any(k in low for k in (
         ".mp4", ".mkv", ".webm", ".zip",
         "googleusercontent", ".googleapis.com", "cloudflarestorage.com",
         ".r2.dev/", "workers.dev", "pixeldrain", "dl.php",
-        "instant_dl", "drive.google",
+        "instant_dl", "drive.google", "hubcloud", "gamerxyt",
+        "b-cdn.net", "backblazeb2", "wasabisys", "amazonaws.com",
+        "archive.org", "dropboxusercontent",
     ))
+
+
+def _write_at(fd: int, data: bytes, offset: int, write_lock: asyncio.Lock | None = None) -> None:
+    """Write *data* at *offset* safely across concurrent range workers."""
+    view = memoryview(data)
+    if _POSIX_PWRITE is not None:
+        while view:
+            written = _POSIX_PWRITE(fd, view, offset)
+            view = view[written:]
+            offset += written
+        return
+    os.lseek(fd, offset, os.SEEK_SET)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
 
 
 async def _parallel_range_download(
@@ -587,91 +619,130 @@ async def _parallel_range_download(
     job_id: str | None,
     connections: int = _DIRECT_HTTP_CONNECTIONS,
 ) -> bool:
-    """Download *url* across parallel HTTP Byte-Range workers into *output_path*."""
-    n = max(2, min(connections, total_bytes // (1024 * 1024) or 1))
-    if n < 2:
+    """Download *url* via a dynamic work-stealing HTTP Byte-Range queue into *output_path*.
+
+    Unlike static N-way splits (where one slow CDN socket stalls the whole download),
+    workers pull smaller segments (2-4 MiB) from a shared queue so fast connections
+    keep downloading until completion.
+    """
+    base_chunk = _PARALLEL_CHUNK_BYTES if total_bytes >= 64 * 1024 * 1024 else min(_PARALLEL_CHUNK_BYTES, 2 * 1024 * 1024)
+    # Ensure small files still saturate all requested workers (min 1 MiB per chunk).
+    even_chunk = max(1024 * 1024, (total_bytes + max(2, connections) - 1) // max(2, connections))
+    chunk_span = min(base_chunk, even_chunk)
+    ranges = [
+        (off, min(total_bytes - 1, off + chunk_span - 1))
+        for off in range(0, total_bytes, chunk_span)
+    ]
+    n_workers = max(2, min(connections, len(ranges)))
+    if n_workers < 2:
         return False
 
-    chunk_span = (total_bytes + n - 1) // n
-    ranges = [
-        (i * chunk_span, min(total_bytes - 1, (i + 1) * chunk_span - 1))
-        for i in range(n)
-        if i * chunk_span < total_bytes
-    ]
+    queue: asyncio.Queue[tuple[int, int]] = asyncio.Queue()
+    for rng in ranges:
+        queue.put_nowait(rng)
+
     start_time = time.time()
     last_edit = [0.0]
     progress = {"bytes": 0, "last_bytes": 0, "last_time": start_time}
-    lock = asyncio.Lock()
+    ui_lock = asyncio.Lock()
+    seek_lock = asyncio.Lock() if _POSIX_PWRITE is None else None
+    abort_err: list[BaseException] = []
 
-    # Pre-allocate target file so each worker writes at its own offset.
-    with open(output_path, "wb") as f:
-        f.truncate(total_bytes)
+    # Pre-allocate target file and open a single shared descriptor.
+    flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(output_path, flags, 0o644)
+    try:
+        os.ftruncate(fd, total_bytes)
 
-    async def _worker(start: int, end: int) -> None:
-        offset = start
-        for attempt in range(3):
-            if offset > end:
-                return
-            try:
-                async with session.get(
-                    url,
-                    headers={"Range": f"bytes={offset}-{end}"},
-                    read_bufsize=4 * 1024 * 1024,
-                    **aiohttp_proxy_kwargs(url),
-                ) as resp:
-                    if resp.status not in (200, 206):
-                        raise RuntimeError(f"range HTTP {resp.status}")
-                    ctype = resp.headers.get("Content-Type", "").lower()
-                    if any(bad in ctype for bad in ("text/html", "text/plain", "application/json")):
-                        raise RuntimeError(f"non-media Content-Type '{ctype}'")
-                    if resp.status == 200 and offset > 0:
-                        raise RuntimeError("server ignored Range header")
-                    with open(output_path, "r+b") as fh:
-                        fh.seek(offset)
-                        async for chunk in resp.content.iter_chunked(1024 * 1024):
-                            if download_job_manager.is_job_cancelled(job_id):
-                                return
-                            fh.write(chunk)
-                            offset += len(chunk)
-                            progress["bytes"] += len(chunk)
-                            now = time.time()
-                            dt = now - progress["last_time"]
-                            if progress_msg and dt >= 1.0 and progress["bytes"] > 50_000:
-                                async with lock:
+        async def _worker() -> None:
+            while not abort_err and not download_job_manager.is_job_cancelled(job_id):
+                try:
+                    start, end = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                offset = start
+                try:
+                    for attempt in range(4):
+                        if abort_err or download_job_manager.is_job_cancelled(job_id):
+                            return
+                        if offset > end:
+                            break
+                        try:
+                            async with session.get(
+                                url,
+                                headers={"Range": f"bytes={offset}-{end}"},
+                                read_bufsize=4 * 1024 * 1024,
+                                **aiohttp_proxy_kwargs(url),
+                            ) as resp:
+                                if resp.status not in (200, 206):
+                                    raise RuntimeError(f"range HTTP {resp.status}")
+                                ctype = resp.headers.get("Content-Type", "").lower()
+                                if any(bad in ctype for bad in ("text/html", "text/plain", "application/json")):
+                                    raise RuntimeError(f"non-media Content-Type '{ctype}'")
+                                if resp.status == 200 and offset > 0:
+                                    raise RuntimeError("server ignored Range header")
+                                async for chunk in resp.content.iter_chunked(1024 * 1024):
+                                    if abort_err or download_job_manager.is_job_cancelled(job_id):
+                                        return
+                                    if seek_lock is None:
+                                        _write_at(fd, chunk, offset)
+                                    else:
+                                        async with seek_lock:
+                                            _write_at(fd, chunk, offset)
+                                    offset += len(chunk)
+                                    progress["bytes"] += len(chunk)
                                     now = time.time()
                                     dt = now - progress["last_time"]
-                                    if dt >= 1.0:
-                                        speed = (progress["bytes"] - progress["last_bytes"]) / dt
-                                        progress["last_bytes"] = progress["bytes"]
-                                        progress["last_time"] = now
-                                        elapsed = now - start_time
-                                        pct = min(100.0, progress["bytes"] / total_bytes * 100)
-                                        await _update_progress(
-                                            progress_msg,
-                                            _download_progress_text(
-                                                title, quality, pct, progress["bytes"],
-                                                elapsed, speed, total_bytes=total_bytes,
-                                            ),
-                                            last_edit,
-                                            interval=3.0,
-                                            job_id=job_id,
-                                        )
-                    return
-            except Exception:
-                if download_job_manager.is_job_cancelled(job_id) or attempt == 2:
-                    raise
-                await asyncio.sleep(1 + attempt)
+                                    if progress_msg and dt >= 1.0 and progress["bytes"] > 50_000:
+                                        async with ui_lock:
+                                            now = time.time()
+                                            dt = now - progress["last_time"]
+                                            if dt >= 1.0:
+                                                speed = (progress["bytes"] - progress["last_bytes"]) / dt
+                                                progress["last_bytes"] = progress["bytes"]
+                                                progress["last_time"] = now
+                                                elapsed = now - start_time
+                                                pct = min(100.0, progress["bytes"] / total_bytes * 100)
+                                                await _update_progress(
+                                                    progress_msg,
+                                                    _download_progress_text(
+                                                        title, quality, pct, progress["bytes"],
+                                                        elapsed, speed, total_bytes=total_bytes,
+                                                    ),
+                                                    last_edit,
+                                                    interval=3.0,
+                                                    job_id=job_id,
+                                                )
+                            break
+                        except Exception as exc:
+                            if download_job_manager.is_job_cancelled(job_id) or attempt == 3:
+                                abort_err.append(exc)
+                                return
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                finally:
+                    queue.task_done()
 
-    log.info("Parallel HTTP range download (%d connections, %s): %s", len(ranges), _format_size(total_bytes), url[:120])
-    try:
-        await asyncio.gather(*(_worker(s, e) for s, e in ranges))
+        log.info(
+            "Parallel HTTP range download (%d workers, %d chunks x %s, total %s): %s",
+            n_workers, len(ranges), _format_size(chunk_span), _format_size(total_bytes), url[:120],
+        )
+        await asyncio.gather(*(_worker() for _ in range(n_workers)))
+        if abort_err:
+            raise abort_err[0]
         if download_job_manager.is_job_cancelled(job_id):
             return False
-        if os.path.exists(output_path) and os.path.getsize(output_path) == total_bytes:
-            log.info("Parallel HTTP download complete: %s (%s)", output_path, _format_size(total_bytes))
-            return True
     except Exception as e:
         log.warning("Parallel HTTP range download failed (%s) — falling back to single stream", e)
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    if os.path.exists(output_path) and os.path.getsize(output_path) == total_bytes:
+        log.info("Parallel HTTP download complete: %s (%s)", output_path, _format_size(total_bytes))
+        return True
     return False
 
 
@@ -683,6 +754,8 @@ async def direct_http_download(
     quality: str = "auto",
     referer: str = "",
     job_id: str | None = None,
+    known_total_bytes: int = 0,
+    known_range_ok: bool = False,
 ) -> bool:
     """Download direct video file (MP4/MKV/ZIP) via parallel HTTP ranges (fallback: single stream)."""
     log.info("Direct HTTP download: url=%s quality=%s", url[:120], quality)
@@ -690,22 +763,38 @@ async def direct_http_download(
     start_time = time.time()
     download_job_manager.attach_temp_file(job_id, output_path)
 
+    ref_url = referer or (_get_origin(url) + "/")
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Referer": referer or _get_origin(url) + "/",
+        "Referer": ref_url,
+        "Origin": _get_origin(ref_url),
         "Accept": "*/*",
     }
 
     try:
         timeout = aiohttp.ClientTimeout(total=1800, connect=30, sock_read=60)
         connector = aiohttp.TCPConnector(
-            limit=max(16, _DIRECT_HTTP_CONNECTIONS * 2),
+            limit=max(32, _DIRECT_HTTP_CONNECTIONS * 2),
             ttl_dns_cache=300,
             enable_cleanup_closed=True,
         )
         async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session:
+            # Fast path when preflight probe already confirmed range support + total size.
+            if _DIRECT_HTTP_CONNECTIONS > 1 and known_range_ok and known_total_bytes >= _PARALLEL_RANGE_MIN_BYTES:
+                ok = await _parallel_range_download(
+                    session, url, output_path, known_total_bytes,
+                    progress_msg, title, quality, job_id,
+                    connections=_DIRECT_HTTP_CONNECTIONS,
+                )
+                if ok:
+                    return True
+                if download_job_manager.is_job_cancelled(job_id):
+                    return False
+
             # Probe range support + total size so large files use parallel connections.
-            if _DIRECT_HTTP_CONNECTIONS > 1:
+            if _DIRECT_HTTP_CONNECTIONS > 1 and not known_range_ok:
+                probed_total = 0
+                probed_url = url
                 try:
                     async with session.get(
                         url,
@@ -722,20 +811,38 @@ async def direct_http_download(
                         ):
                             tail = crange.rsplit("/", 1)[-1].strip()
                             if tail.isdigit():
-                                total = int(tail)
-                                if total >= _PARALLEL_RANGE_MIN_BYTES:
-                                    final_url = str(probe.url) or url
-                                    ok = await _parallel_range_download(
-                                        session, final_url, output_path, total,
-                                        progress_msg, title, quality, job_id,
-                                        connections=_DIRECT_HTTP_CONNECTIONS,
-                                    )
-                                    if ok:
-                                        return True
-                                    if download_job_manager.is_job_cancelled(job_id):
-                                        return False
+                                probed_total = int(tail)
+                                probed_url = str(probe.url) or url
                 except Exception as pe:
                     log.debug("Range probe skipped for %s: %s", url[:80], pe)
+
+                if probed_total < _PARALLEL_RANGE_MIN_BYTES:
+                    try:
+                        async with session.head(url, allow_redirects=True, **aiohttp_proxy_kwargs(url)) as hresp:
+                            ar = hresp.headers.get("Accept-Ranges", "").lower()
+                            cl = hresp.headers.get("Content-Length", "").strip()
+                            ctype = hresp.headers.get("Content-Type", "").lower()
+                            if (
+                                hresp.status == 200
+                                and "bytes" in ar
+                                and cl.isdigit()
+                                and not any(bad in ctype for bad in ("text/html", "text/plain", "application/json"))
+                            ):
+                                probed_total = int(cl)
+                                probed_url = str(hresp.url) or url
+                    except Exception as he:
+                        log.debug("HEAD range probe skipped for %s: %s", url[:80], he)
+
+                if probed_total >= _PARALLEL_RANGE_MIN_BYTES:
+                    ok = await _parallel_range_download(
+                        session, probed_url, output_path, probed_total,
+                        progress_msg, title, quality, job_id,
+                        connections=_DIRECT_HTTP_CONNECTIONS,
+                    )
+                    if ok:
+                        return True
+                    if download_job_manager.is_job_cancelled(job_id):
+                        return False
 
             async with session.get(url, read_bufsize=2 * 1024 * 1024, **aiohttp_proxy_kwargs(url)) as resp:
                 if resp.status not in (200, 206):
@@ -857,9 +964,9 @@ async def n_m3u8dl_re_download(
                     pass
 
         try:
-            m3u8_threads = max(4, min(64, int(os.environ.get("M3U8_THREAD_COUNT", "24"))))
+            m3u8_threads = max(4, min(64, int(os.environ.get("M3U8_THREAD_COUNT", "32"))))
         except Exception:
-            m3u8_threads = 24
+            m3u8_threads = 32
 
         cmd = [
             "N_m3u8DL-RE",
@@ -878,6 +985,7 @@ async def n_m3u8dl_re_download(
             "--select-audio", "all",
             "--select-subtitle", "all",
             "--header", f"Referer: {origin.rstrip('/')}/",
+            "--header", f"Origin: {origin.rstrip('/')}",
             "--header", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "--header", "Accept-Language: en-US,en;q=0.9",
         ]
@@ -1044,6 +1152,169 @@ async def n_m3u8dl_re_download(
         return False
     finally:
         shutil.rmtree(job_temp_dir, ignore_errors=True)
+
+
+# ── Engine 2.5: Parallel Python HLS Downloader (VOD Unencrypted) ───────
+
+
+async def parallel_hls_download(
+    playlist_url: str,
+    output_path: str,
+    progress_msg: Message | None = None,
+    title: str = "video",
+    quality: str = "auto",
+    referer: str = "",
+    job_id: str | None = None,
+    connections: int = _HLS_PARALLEL_CONNECTIONS,
+) -> bool:
+    """Download an unencrypted VOD HLS media playlist across parallel workers and remux locally."""
+    if not playlist_url or not shutil.which("ffmpeg"):
+        return False
+
+    ref_url = referer or (_get_origin(playlist_url) + "/")
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Referer": ref_url,
+        "Origin": _get_origin(ref_url),
+        "Accept": "*/*",
+    }
+    seg_dir = _TEMP_BASE / f"hls_{Path(output_path).stem}_{uuid.uuid4().hex[:8]}"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    download_job_manager.attach_temp_file(job_id, str(seg_dir))
+    download_job_manager.attach_temp_file(job_id, output_path)
+    ts_path = seg_dir / "merged.ts"
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=1800, connect=20, sock_read=30)
+        connector = aiohttp.TCPConnector(
+            limit=max(16, connections * 2),
+            ttl_dns_cache=300,
+            enable_cleanup_closed=True,
+        )
+        async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session:
+            async with session.get(playlist_url, allow_redirects=True, **aiohttp_proxy_kwargs(playlist_url)) as resp:
+                if resp.status != 200:
+                    return False
+                body = await resp.text(errors="ignore")
+                base_url = str(resp.url) or playlist_url
+
+            # Master playlist, live stream, encrypted, or fMP4 init-map → let N_m3u8DL-RE/FFmpeg handle it.
+            if "#EXT-X-STREAM-INF" in body or "#EXT-X-MEDIA:" in body:
+                return False
+            if "#EXT-X-ENDLIST" not in body:
+                return False
+            if "#EXT-X-MAP" in body:
+                return False
+            if re.search(r"#EXT-X-KEY:[^\n]*METHOD=(?!NONE\b)", body, re.I):
+                return False
+
+            segments: list[str] = []
+            for raw_ln in body.splitlines():
+                ln = raw_ln.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                segments.append(urljoin(base_url, ln))
+
+            if len(segments) < 2:
+                return False
+
+            n_workers = max(2, min(connections, len(segments)))
+            queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
+            for idx, seg_url in enumerate(segments):
+                queue.put_nowait((idx, seg_url))
+
+            start_time = time.time()
+            last_edit = [0.0]
+            stats = {"bytes": 0, "done": 0, "last_bytes": 0, "last_time": start_time}
+            ui_lock = asyncio.Lock()
+            abort_err: list[BaseException] = []
+
+            async def _seg_worker() -> None:
+                while not abort_err and not download_job_manager.is_job_cancelled(job_id):
+                    try:
+                        idx, seg_url = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        return
+                    seg_file = seg_dir / f"seg_{idx:06d}.ts"
+                    try:
+                        for attempt in range(4):
+                            if abort_err or download_job_manager.is_job_cancelled(job_id):
+                                return
+                            try:
+                                async with session.get(seg_url, **aiohttp_proxy_kwargs(seg_url)) as sresp:
+                                    if sresp.status != 200:
+                                        raise RuntimeError(f"segment HTTP {sresp.status}")
+                                    data = await sresp.read()
+                                    if not data:
+                                        raise RuntimeError("empty segment")
+                                    seg_file.write_bytes(data)
+                                    stats["bytes"] += len(data)
+                                    stats["done"] += 1
+                                    now = time.time()
+                                    dt = now - stats["last_time"]
+                                    if progress_msg and dt >= 1.0 and stats["bytes"] > 50_000:
+                                        async with ui_lock:
+                                            now = time.time()
+                                            dt = now - stats["last_time"]
+                                            if dt >= 1.0:
+                                                speed = (stats["bytes"] - stats["last_bytes"]) / dt
+                                                stats["last_bytes"] = stats["bytes"]
+                                                stats["last_time"] = now
+                                                pct = min(98.0, stats["done"] / len(segments) * 100)
+                                                await _update_progress(
+                                                    progress_msg,
+                                                    _download_progress_text(
+                                                        title, quality, pct, stats["bytes"],
+                                                        now - start_time, speed,
+                                                    ),
+                                                    last_edit,
+                                                    interval=3.0,
+                                                    job_id=job_id,
+                                                )
+                                break
+                            except Exception as exc:
+                                if download_job_manager.is_job_cancelled(job_id) or attempt == 3:
+                                    abort_err.append(exc)
+                                    return
+                                await asyncio.sleep(0.5 * (attempt + 1))
+                    finally:
+                        queue.task_done()
+
+            log.info("Parallel HLS download (%d workers, %d segments): %s", n_workers, len(segments), playlist_url[:100])
+            await asyncio.gather(*(_seg_worker() for _ in range(n_workers)))
+            if abort_err:
+                raise abort_err[0]
+            if download_job_manager.is_job_cancelled(job_id):
+                return False
+
+        # Concatenate MPEG-TS segments in order, then remux locally to MP4 (zero re-encoding).
+        with open(ts_path, "wb") as merged:
+            for idx in range(len(segments)):
+                seg_file = seg_dir / f"seg_{idx:06d}.ts"
+                with open(seg_file, "rb") as sf:
+                    shutil.copyfileobj(sf, merged, length=1024 * 1024)
+                seg_file.unlink(missing_ok=True)
+
+        remux_base = ["ffmpeg", "-y", "-i", str(ts_path), "-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
+        ok, tail = await _run_ffmpeg(
+            [*remux_base, "-bsf:a", "aac_adtstoasc", output_path],
+            stream_url=playlist_url, output_path=output_path,
+            progress_msg=progress_msg, title=title, quality=quality, job_id=job_id,
+        )
+        if not ok and _bsf_failed(tail):
+            ok, _ = await _run_ffmpeg(
+                [*remux_base, output_path],
+                stream_url=playlist_url, output_path=output_path,
+                progress_msg=progress_msg, title=title, quality=quality, job_id=job_id,
+            )
+        if ok:
+            log.info("Parallel HLS download complete: %s (%s)", output_path, _format_size(os.path.getsize(output_path)))
+        return ok
+    except Exception as e:
+        log.warning("Parallel HLS download failed (%s) — falling back to FFmpeg", e)
+        return False
+    finally:
+        shutil.rmtree(seg_dir, ignore_errors=True)
 
 
 # ── Engine 3: FFmpeg Fallback (M3U8 / Media Streams) ───────────────────
@@ -1735,6 +2006,7 @@ async def download_media(
         ok = await _download_once(
             current_url, quality, output_path, progress_msg, title,
             current_variant, referer, job_id,
+            probe_info=pre if pre.get("ok") else None,
         )
         if ok:
             try:
@@ -1807,16 +2079,23 @@ async def _download_once(
     variant_url: str,
     referer: str,
     job_id: str | None,
+    probe_info: dict | None = None,
 ) -> bool:
-    """Single engine pass (no retries) — the original download_media body."""
+    """Single engine pass (no retries) — prefers parallel download engines."""
+    probe_ctype = str((probe_info or {}).get("content_type", "") or "").lower()
+    probe_size = int((probe_info or {}).get("size") or 0)
+    probe_range_ok = bool((probe_info or {}).get("accept_ranges", False))
+    probe_final_url = str((probe_info or {}).get("final_url", "") or "") or stream_url
+
     is_hls = (
         ".m3u8" in stream_url.lower()
         or ".m3u8" in variant_url.lower()
         or "proxyhls" in stream_url.lower()
         or "playlist" in stream_url.lower()
         or "manifest" in stream_url.lower()
+        or "mpegurl" in probe_ctype
     )
-    is_mp4 = not is_hls and _is_direct_file_url(stream_url)
+    is_mp4 = not is_hls and _is_direct_file_url(stream_url, content_type=probe_ctype)
 
     if is_mp4:
         log.info("Detected direct MP4/file URL — attempting high-speed parallel download")
@@ -1824,9 +2103,19 @@ async def _download_once(
             ok = await aria2c_download(stream_url, output_path, progress_msg, title, quality, referer=referer, job_id=job_id)
             if ok:
                 return True
-            log.warning("aria2c parallel download failed, falling back to direct HTTP")
+            log.warning("aria2c parallel download failed, falling back to parallel HTTP")
 
-        ok = await direct_http_download(stream_url, output_path, progress_msg, title, quality, referer=referer, job_id=job_id)
+        ok = await direct_http_download(
+            probe_final_url if probe_range_ok else stream_url,
+            output_path,
+            progress_msg,
+            title,
+            quality,
+            referer=referer,
+            job_id=job_id,
+            known_total_bytes=probe_size,
+            known_range_ok=probe_range_ok,
+        )
         if ok:
             return True
         log.warning("Direct HTTP download failed, falling back to FFmpeg")
@@ -1837,7 +2126,7 @@ async def _download_once(
         ok = await n_m3u8dl_re_download(stream_url, quality, output_path, progress_msg, title, variant_url=variant_url, job_id=job_id)
         if ok:
             return True
-        log.warning("N_m3u8DL-RE failed for %s, falling back to FFmpeg", stream_url[:60])
+        log.warning("N_m3u8DL-RE failed for %s, trying parallel HLS downloader", stream_url[:60])
 
     # Fallback to FFmpeg on resolved variant_url or stream_url
     # V3 #2: resolve_m3u8_variant returns "" when the master playlist has
@@ -1851,6 +2140,14 @@ async def _download_once(
             return False
         if resolved and resolved != stream_url:
             target_url = resolved
+
+    if is_hls and _HLS_PARALLEL_CONNECTIONS > 1:
+        ok = await parallel_hls_download(
+            target_url, output_path, progress_msg, title, quality,
+            referer=referer, job_id=job_id, connections=_HLS_PARALLEL_CONNECTIONS,
+        )
+        if ok:
+            return True
 
     ok = await ffmpeg_download(target_url, output_path, progress_msg, title, quality, referer=referer, job_id=job_id)
     if not ok and target_url != stream_url:

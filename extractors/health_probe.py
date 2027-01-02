@@ -213,6 +213,12 @@ async def probe_url_health(url: str, referer: str = "") -> dict:
                         # Issue #35: real object size, so a "480p" link that is
                         # secretly 1.09 GB can be recognised before it is chosen.
                         res["size"] = _total_size(resp)
+                        res["content_type"] = ctype
+                        res["accept_ranges"] = (
+                            resp.status == 206
+                            or "bytes" in str(resp.headers.get("Accept-Ranges", "") or "").lower()
+                        )
+                        res["final_url"] = str(resp.url) or url
                         chunk = await resp.content.read(65536)
                         res["bytes"] = len(chunk)
                         res["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)

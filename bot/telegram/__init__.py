@@ -12,12 +12,16 @@ def _apply_cbgram_speed_defaults() -> None:
     if sys.platform != "win32":
         os.environ.setdefault("CBGRAM_UVLOOP", "1")
     os.environ.setdefault("CBGRAM_RUST_CORE", "1")
-    # Download: enable DC RTT-adaptive scaling + raise global non-premium socket cap
-    # so 2 concurrent downloads each keep 4 connections instead of starving to 2.
+    # Download: unlock true parallel MTProto downloads (cbgram's _file_share divides
+    # CBGRAM_DL_MAX_CONNECTIONS by CBGRAM_DL_FILES=2, so 8 clamped each file to 4).
     os.environ.setdefault("CBGRAM_DL_ADAPTIVE", "1")
-    os.environ.setdefault("CBGRAM_DL_MAX_CONNECTIONS", "8")
-    os.environ.setdefault("CBGRAM_DL_CONN_BUDGET", "12")
-    os.environ.setdefault("CBGRAM_DL_POOL_BOT", "4")
+    os.environ.setdefault("CBGRAM_DL_MAX_CONNECTIONS", "16")
+    os.environ.setdefault("CBGRAM_DL_CONN_BUDGET", "16")
+    os.environ.setdefault("CBGRAM_DL_POOL_BOT", "8")
+    os.environ.setdefault("CBGRAM_DL_WORKERS_BOT", "4")
+    os.environ.setdefault("CBGRAM_DL_TARGET_START", "30")
+    os.environ.setdefault("CBGRAM_DL_TARGET_MAX", "60")
+    os.environ.setdefault("CBGRAM_DL_SUSTAIN_MIBS", "30")
     # Upload: start at Telegram-safe bot rate with 20 pooled connections for medium/large files.
     os.environ.setdefault("CBGRAM_UPLOAD_POOL_BOT", "20")
     os.environ.setdefault("CBGRAM_UPLOAD_WORKERS_BOT", "8")
