@@ -1135,5 +1135,123 @@ def test_toonflix_filters_static_pages_and_uses_toonflix_me():
     assert "4KHDHub" not in fake_scraper.get.call_args[0][0]
 
 
+def test_shared_cdn_hosts_not_benched_by_individual_dead_urls():
+    from extractors import reliability as rel
+
+    rel.reset()
+    for i in range(5):
+        rel.record_failure(f"https://pixeldrain.dev/api/file/dead{i}?download", "http-403")
+        rel.record_failure(f"https://hubcloud.mov/drive/dead{i}", "hubcloud-unplayable")
+        rel.record_failure(f"https://ddl2.abc123.workers.dev/ep{i}.mkv", "http-404")
+
+    # Individual bad URLs are still parked...
+    assert rel.is_url_parked("https://pixeldrain.dev/api/file/dead0?download")
+    assert rel.is_url_parked("https://hubcloud.mov/drive/dead0")
+    assert rel.is_url_parked("https://ddl2.abc123.workers.dev/ep0.mkv")
+
+    # ...but healthy episodes on the same CDN host are NOT benched in batch.
+    assert not rel.is_host_benched("https://pixeldrain.dev/api/file/good_ep4?download")
+    assert not rel.is_host_benched("https://hubcloud.mov/drive/good_ep4")
+    assert not rel.is_host_benched("https://ddl2.abc123.workers.dev/good_ep4.mkv")
+
+    # Connection-level failure still benches immediately.
+    rel.record_host_dead("https://pixeldrain.dev/api/file/x", "connection refused")
+    assert rel.is_host_benched("https://pixeldrain.dev/api/file/y")
+    rel.clear_host("https://pixeldrain.dev/api/file/y")
+    assert not rel.is_host_benched("https://pixeldrain.dev/api/file/y")
+
+    # Non-shared hosts still bench after BENCH_HOST_FAILURES distinct dead URLs.
+    rel.reset()
+    for i in range(rel.BENCH_HOST_FAILURES):
+        rel.record_failure(f"https://flaky.example/ep{i}.mp4", "http-404")
+    assert rel.is_host_benched("https://flaky.example/ep99.mp4")
+
+
+@pytest.mark.anyio
+async def test_download_media_clears_bench_on_success_and_skips_park_on_cancel():
+    from bot import downloader as dl
+    from extractors import reliability as rel
+
+    rel.reset()
+    url = "https://flaky.example/ep1.mp4"
+    rel.record_failure(url, "transient")
+    assert rel.is_url_parked(url)
+
+    with (
+        patch("extractors.health_probe.probe_url_health", AsyncMock(return_value={"ok": True})),
+        patch("bot.downloader._download_once", AsyncMock(return_value=True)),
+    ):
+        assert await dl.download_media(url, "1080p", "/tmp/fake.mp4") is True
+    assert not rel.is_url_parked(url)
+
+    # Cancelled download must NOT park the URL.
+    rel.reset()
+    job_id = dl.download_job_manager.create_job(1, "cancel-test")
+    dl.download_job_manager._cancelled_ids.add(job_id)
+    try:
+        with (
+            patch("extractors.health_probe.probe_url_health", AsyncMock(return_value={"ok": True})),
+            patch("bot.downloader._download_once", AsyncMock(return_value=False)),
+        ):
+            assert await dl.download_media("https://flaky.example/ep2.mp4", "1080p", "/tmp/fake2.mp4", job_id=job_id) is False
+        assert not rel.is_url_parked("https://flaky.example/ep2.mp4")
+    finally:
+        dl.download_job_manager.remove_job(job_id)
+
+
+@pytest.mark.anyio
+async def test_is_direct_file_url_and_parallel_range_download(tmp_path):
+    from bot import downloader as dl
+
+    assert dl._is_direct_file_url("https://ddl2.abc.workers.dev/123/ep.mkv.zip")
+    assert dl._is_direct_file_url("https://pub-1.r2.dev/video_blob")
+    assert dl._is_direct_file_url("https://x.cloudflarestorage.com/obj?sig=1")
+    assert dl._is_direct_file_url("https://hubcloud.mov/dl.php?id=1")
+    assert not dl._is_direct_file_url("https://cdn.example/master.m3u8")
+
+    payload = bytes(range(256)) * 20000  # 5,120,000 bytes (~5 MB)
+    seen_ranges: list[str] = []
+
+    class _FakeContent:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        async def iter_chunked(self, size: int):
+            for off in range(0, len(self._data), size):
+                yield self._data[off:off + size]
+
+    class _FakeRangeResp:
+        def __init__(self, data: bytes, start: int, end: int):
+            self.status = 206
+            self.headers = {
+                "Content-Type": "video/x-matroska",
+                "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+            }
+            self.content = _FakeContent(data)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _FakeSession:
+        def get(self, url, headers=None, **kwargs):
+            rng = (headers or {}).get("Range", "")
+            seen_ranges.append(rng)
+            s_str, e_str = rng.replace("bytes=", "").split("-", 1)
+            s, e = int(s_str), int(e_str)
+            return _FakeRangeResp(payload[s:e + 1], s, e)
+
+    out_file = tmp_path / "ep1.mkv"
+    ok = await dl._parallel_range_download(
+        _FakeSession(), "https://ddl2.abc.workers.dev/ep1.mkv",
+        str(out_file), len(payload), None, "Demo", "1080p", None, connections=4,
+    )
+    assert ok is True
+    assert len(seen_ranges) == 4
+    assert out_file.read_bytes() == payload
+
+
 
 

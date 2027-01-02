@@ -235,6 +235,13 @@ async def probe_url_health(url: str, referer: str = "") -> dict:
         from extractors import reliability as _rel
         if res["ok"]:
             _rel.clear_url(url)
+            try:
+                from urllib.parse import urlparse as _up
+                _h = _up(url).netloc.lower()
+                if _h:
+                    _HOST_COOLDOWN_UNTIL.pop(_h, None)
+            except Exception:
+                pass
         elif str(res.get("status") or "") in ("404", "410", "403", "451"):
             _rel.record_failure(url, res["error"])
         elif res["error"] and _is_conn_error(res["error"]):

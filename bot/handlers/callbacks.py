@@ -1823,11 +1823,15 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                             filename,
                             f"{series.title} S{season}E{ep.number}",
                             ep_msg, client,
+                            job_id=ep_job_id,
                             refresh_url=_extractor_refresh("fourkhdhub", series.title, season, ep.number, "4K"),
                             referer=fk_res.get("referer", "https://4khdhub.lol/"),
                             poster_url=series.poster or fk_res.get("poster", ""),
                             destination_channel_id=dest_channel_id,
                         )
+                        if success:
+                            from extractors import reliability as _rel
+                            _rel.note_source_success("4KHDHub")
                 except Exception as e:
                     log.warning("Batch 4KHDHub 4K error for ep %s: %s", ep.slug, e)
 
@@ -1844,6 +1848,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 filename,
                                 f"{series.title} S{season}E{ep.number}",
                                 ep_msg, client,
+                                job_id=ep_job_id,
                                 refresh_url=_extractor_refresh("animedrive", series.title, season, ep.number, "4K"),
                                 referer=ad_res.get("referer", "https://hubcloud.ist/"),
                                 poster_url=series.poster or ad_res.get("poster", ""),
@@ -1865,6 +1870,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 filename,
                                 f"{series.title} S{season}E{ep.number}",
                                 ep_msg, client,
+                                job_id=ep_job_id,
                                 refresh_url=_extractor_refresh("toonanime", series.title, season, ep.number, "4K"),
                                 referer=ta_res.get("referer", "https://toonanime.cc/"),
                                 poster_url=series.poster or ta_res.get("poster", ""),
@@ -1886,8 +1892,9 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 filename,
                                 f"{series.title} S{season}E{ep.number}",
                                 ep_msg, client,
-                                                            refresh_url=_extractor_refresh("toonflix", series.title, season, ep.number, "4K"),
-                                referer=tf_res.get("referer", "https://drive.toonflix.in/"),
+                                job_id=ep_job_id,
+                                refresh_url=_extractor_refresh("toonflix", series.title, season, ep.number, "4K"),
+                                referer=tf_res.get("referer", "https://drive.toonflix.me/"),
                                 poster_url=series.poster or tf_res.get("poster", ""),
                                 destination_channel_id=dest_channel_id,
                             )
@@ -1909,6 +1916,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 chat_id, quality.master_url or quality.url, quality.resolution, filename,
                                 f"{series.title} S{season}E{ep.number}",
                                 ep_msg, client, variant_url=quality.url,
+                                job_id=ep_job_id,
                                 poster_url=series.poster or "",
                                 destination_channel_id=dest_channel_id,
                             )
@@ -1920,18 +1928,24 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                 # scrapers remain the automatic fallback).
                 from bot.source_config import get_default_source, is_source
                 _def_src = await get_default_source()
+                _ms_attempted = False
 
                 async def _batch_multisource() -> None:
                     """Fallback tier: direct-file MultiSource Manager."""
-                    nonlocal success, sent_msg, chosen_q, filename
+                    nonlocal success, sent_msg, chosen_q, filename, _ms_attempted
+                    if _ms_attempted:
+                        return
+                    _ms_attempted = True
                     try:
                         from extractors.multisource import multi_source_manager
+                        preferred_src = multi_source_manager.get_source_for_slug(series.slug) if series.slug else None
                         ms0 = await multi_source_manager.resolve_episode_stream(
                             series_title=series.title,
                             season=season,
                             episode=ep.number,
                             quality_pref=quality_pref,
                             series_slug=series.slug,
+                            preferred_source=preferred_src,
                         )
                         if ms0 and ms0.get("url"):
                             chosen_q = Quality(resolution=ms0.get("quality", quality_pref), url=ms0["url"])
@@ -1941,6 +1955,8 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 filename,
                                 f"{series.title} S{season}E{ep.number}",
                                 ep_msg, client,
+                                job_id=ep_job_id,
+                                referer=ms0.get("referer", ""),
                                 refresh_url=_ms_refresh(series.title, season, ep.number, chosen_q.resolution, series.slug),
                                 alternates=ms0.get("alternates") or [],
                                 poster_url=series.poster or ms0.get("poster", ""),
@@ -1948,7 +1964,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                 series_slug=series.slug,
                             )
                     except Exception as e:
-                        log.warning("Batch Multi-Source first-try failed for ep %s: %s", ep.slug, e)
+                        log.warning("Batch Multi-Source failed for ep %s: %s", ep.slug, e)
 
                 async def _batch_animedekho() -> None:
                     """Default tier: AnimeDekho API server links."""
@@ -1967,6 +1983,7 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                                     chat_id, quality.master_url or quality.url, quality.resolution, filename,
                                     f"{series.title} S{season}E{ep.number}",
                                     ep_msg, client, variant_url=quality.url,
+                                    job_id=ep_job_id,
                                     poster_url=series.poster or "",
                                     destination_channel_id=dest_channel_id,
                                 )
@@ -1983,77 +2000,6 @@ async def _do_batch_download(client: Client, chat_id, series, season, episodes, 
                     await _batch_multisource()
                     if not success:
                         await _batch_animedekho()
-
-                # Fallback 2: AnimeDrive (4K only)
-                if is_4k and not success:
-                    try:
-                        from extractors.animedrive import animedrive
-                        ad_res = await animedrive.resolve_episode(series.title, season=season, episode=ep.number, quality_pref=quality_pref)
-                        if ad_res and ad_res.get("url"):
-                            chosen_q = Quality(resolution=ad_res.get("quality", quality_pref), url=ad_res["url"])
-                            filename = make_episode_filename(series.title, season, ep.number, chosen_q.resolution)
-                            success, sent_msg = await download_and_upload(
-                                chat_id, ad_res["url"], chosen_q.resolution,
-                                filename,
-                                f"{series.title} S{season}E{ep.number}",
-                                ep_msg, client,
-                                refresh_url=_extractor_refresh("animedrive", series.title, season, ep.number, chosen_q.resolution),
-                                referer=ad_res.get("referer", "https://hubcloud.ist/"),
-                                poster_url=series.poster or ad_res.get("poster", ""),
-                                destination_channel_id=dest_channel_id,
-                            )
-                    except Exception as e:
-                        log.warning("Batch AnimeDrive fallback failed for ep %s: %s", ep.slug, e)
-
-                # Fallback 3: ToonFlix (4K only)
-                if is_4k and not success:
-                    try:
-                        from extractors.toonflix import toonflix
-                        tf_res = await toonflix.resolve_episode(series.title, season=season, episode=ep.number, quality_pref=quality_pref)
-                        if tf_res and tf_res.get("url"):
-                            chosen_q = Quality(resolution=tf_res.get("quality", quality_pref), url=tf_res["url"])
-                            filename = make_episode_filename(series.title, season, ep.number, chosen_q.resolution)
-                            success, sent_msg = await download_and_upload(
-                                chat_id, tf_res["url"], chosen_q.resolution,
-                                filename,
-                                f"{series.title} S{season}E{ep.number}",
-                                ep_msg, client,
-                                refresh_url=_extractor_refresh("toonflix", series.title, season, ep.number, chosen_q.resolution),
-                                referer=tf_res.get("referer", "https://drive.toonflix.in/"),
-                                poster_url=series.poster or tf_res.get("poster", ""),
-                                destination_channel_id=dest_channel_id,
-                                series_slug=series.slug,
-                            )
-                    except Exception as e:
-                        log.warning("Batch ToonFlix fallback failed for ep %s: %s", ep.slug, e)
-
-                # Fallback 4: Multi-Source Manager (AnimeDubHindi, ToonWorld4All, RareAnimes, DeadToons, TOONo)
-                if not success:
-                    try:
-                        from extractors.multisource import multi_source_manager
-                        ms_res = await multi_source_manager.resolve_episode_stream(
-                            series_title=series.title,
-                            season=season,
-                            episode=ep.number,
-                            quality_pref=quality_pref,
-                            series_slug=series.slug,
-                        )
-                        if ms_res and ms_res.get("url"):
-                            chosen_q = Quality(resolution=ms_res.get("quality", quality_pref), url=ms_res["url"])
-                            filename = make_episode_filename(series.title, season, ep.number, chosen_q.resolution)
-                            success, sent_msg = await download_and_upload(
-                                chat_id, ms_res["url"], chosen_q.resolution,
-                                filename,
-                                f"{series.title} S{season}E{ep.number}",
-                                ep_msg, client,
-                                                            refresh_url=_ms_refresh(series.title, season, ep.number, chosen_q.resolution, series.slug),
-                                alternates=ms_res.get("alternates") or [],
-                                poster_url=series.poster or ms_res.get("poster", ""),
-                                destination_channel_id=dest_channel_id,
-                                series_slug=series.slug,
-                            )
-                    except Exception as e:
-                        log.warning("Batch Multi-Source fallback failed for ep %s: %s", ep.slug, e)
 
             if success:
                 completed += 1

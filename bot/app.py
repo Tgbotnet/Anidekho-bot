@@ -357,13 +357,20 @@ def create_app() -> Client:
         else ("data" if os.path.isdir("data") else ".")
     )
 
+    # Allow full concurrent MTProto transmissions (wzgram default is 16; was
+    # hard-throttled to 1 which capped upload throughput to ~3-4 MB/s).
+    try:
+        max_tx = max(1, int(os.environ.get("MTPROTO_MAX_CONCURRENT_TRANSMISSIONS", "16")))
+    except Exception:
+        max_tx = 16
+
     app = Client(
         "animedekho_bot",
         api_id=settings.bot.api_id,
         api_hash=settings.bot.api_hash,
         bot_token=settings.bot.token,
         workdir=session_workdir,
-        max_concurrent_transmissions=1,
+        max_concurrent_transmissions=max_tx,
         proxy=mtproto_proxy(),
     )
 

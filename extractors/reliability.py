@@ -63,6 +63,52 @@ _CONN_MARKERS = (
 )
 
 
+# Multi-file CDNs, link generators, and source indexes serve hundreds of
+# unrelated episodes from one hostname. A few dead/expired/403 file URLs
+# during a batch must park *those exact URLs* — never bench the whole host
+# (only connection-level failures via record_host_dead bench them).
+_SHARED_FILE_HOST_SUFFIXES = (
+    "pixeldrain.dev",
+    "pixeldrain.com",
+    "pixeldrain.net",
+    "workers.dev",
+    "googleapis.com",
+    "googleusercontent.com",
+    "cloudflarestorage.com",
+    "r2.dev",
+    "hubcloud.",
+    "hubdrive.",
+    "gamerxyt.",
+    "hubcdn.",
+    "gdflix.",
+    "gdflink.",
+    "animedekho.",
+    "4khdhub.",
+    "rareanimes.",
+    "animetoonhindi.",
+    "animedubhindi.",
+    "adhlinks.",
+    "deadtoons.",
+    "deadbase.host",
+    "toonworld4all.",
+    "animedrive.",
+    "toonflix.",
+    "toono.",
+    "razorshell.space",
+    "ravok.",
+)
+
+
+def _is_shared_file_host(host: str) -> bool:
+    h = (host or "").lower()
+    if not h:
+        return False
+    return any(
+        (h == s or h.endswith("." + s)) if not s.endswith(".") else (s in h)
+        for s in _SHARED_FILE_HOST_SUFFIXES
+    )
+
+
 def host_of(url: str) -> str:
     """Lowercased host for *url*; ``""`` when unparseable/empty."""
     try:
@@ -114,7 +160,7 @@ def record_failure(url: str, reason: str = "") -> None:
         _url_failures[url] = (now + FAILURE_TTL, prev_count + 1, str(reason)[:120])
 
         host = host_of(url)
-        if host:
+        if host and not _is_shared_file_host(host):
             seen = _host_dead_urls.setdefault(host, set())
             seen.add(url)
             if len(seen) >= BENCH_HOST_FAILURES:
