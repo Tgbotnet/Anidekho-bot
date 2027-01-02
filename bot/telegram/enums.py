@@ -1,6 +1,6 @@
-"""Telegram enums re-exporter from WZGram / Pyrogram."""
+"""Telegram enums re-exporter from CBGram / Pyrogram."""
 
 try:
-    from wzgram.enums import *
+    from cbgram.enums import *
 except ImportError:
     from pyrogram.enums import *

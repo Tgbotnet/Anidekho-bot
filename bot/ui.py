@@ -293,7 +293,7 @@ def about_screen() -> TelegramScreen:
         f"{LINE}\n\n"
         f"<blockquote>"
         f"<b>Engine</b> {DOT} V3 Streaming {DOT} HLS / DASH\n"
-        f"<b>Framework</b> {DOT} WZGram {DOT} Rich Messages\n"
+        f"<b>Framework</b> {DOT} CBGram {DOT} Rich Messages\n"
         f"<b>Quality</b> {DOT} 480p {DOT} 720p {DOT} 1080p {DOT} 4K</blockquote>\n\n"
         f"<b>▸ STREAMING</b>\n"
         f"{BULLET} Cinematic auto-thumbnails on every upload\n"
@@ -318,7 +318,7 @@ def about_screen() -> TelegramScreen:
         "<ul><li>Episode monitor and airing schedules</li>"
         "<li>Multi-source failover and dedicated channels</li>"
         "<li>Secure expiring invite links and download gates</li></ul>"
-        "<footer>V3 Streaming · WZGram Rich Messages</footer>"
+        "<footer>V3 Streaming · CBGram Rich Messages</footer>"
     )
     return TelegramScreen(fallback, rich)
 

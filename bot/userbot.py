@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from bot.telegram import Client, errors
+from bot.telegram import Client, errors, get_max_concurrent_transmissions
 from bot.telegram.types import ChatPrivileges, User
 from utils.proxy import mtproto_proxy
 
@@ -57,6 +57,7 @@ class UserbotManager:
                     api_hash=settings.bot.api_hash,
                     session_string=session_str,
                     in_memory=True,
+                    max_concurrent_transmissions=get_max_concurrent_transmissions(16),
                     proxy=mtproto_proxy(),
                 )
                 await self.client.start()

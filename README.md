@@ -373,7 +373,7 @@ animedekho-bot/
 
 | Symptom | What to check |
 |---|---|
-| `ModuleNotFoundError: wzgram` | Activate your virtualenv and run `pip install -r requirements.txt` |
+| `ModuleNotFoundError: cbgram` | Activate your virtualenv and run `pip install -r requirements.txt` |
 | `FFmpeg not found in PATH` | Install FFmpeg or use the Docker image (`ffmpeg -version`) |
 | `ServerSelectionTimeoutError` | Verify `MONGO_URI`, Atlas IP allowlist, or start with `--profile mongo` |
 | Telegram `FLOOD_WAIT` | Let built-in backoff finish; reduce concurrent bulk requests |
@@ -393,7 +393,7 @@ python3 -m compileall -q api extractors utils config
 python3 -m pytest tests/test_sources_and_resolver_upgrade.py tests/test_deadtoons.py tests/test_bypass.py -k "not trio" -v
 ```
 
-Run the full bot suite (requires `requirements.txt`, including `wzgram`):
+Run the full bot suite (requires `requirements.txt`, including `cbgram`):
 
 ```bash
 python3 -m pytest tests/ -k "not trio" -q

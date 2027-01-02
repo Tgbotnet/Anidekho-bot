@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""AnimeDekho Telegram Bot — entrypoint (WZGram/MTProto)."""
+"""AnimeDekho Telegram Bot — entrypoint (CBGram/MTProto with cbcrypto Rust core)."""
 
+import asyncio
 import logging
 import sys
 
 from config.settings import settings
 from bot.app import create_app
-
-
-import asyncio
-try:
-    from wzgram import idle
-except ImportError:
-    from pyrogram import idle
+from bot.telegram import FRAMEWORK_NAME, FRAMEWORK_VERSION, get_cbcrypto_status, idle
 
 async def async_main():
     app = create_app()
@@ -49,14 +44,26 @@ def main():
                 return False
             return True
 
-    logging.getLogger("pyrogram.session.session").addFilter(UploadFloodWaitFilter())
-    logging.getLogger("wzgram.session.session").addFilter(UploadFloodWaitFilter())
+    for logger_name in (
+        "pyrogram.session.session",
+        "cbgram.session.session",
+        "pyrogram.core_transfer",
+    ):
+        logging.getLogger(logger_name).addFilter(UploadFloodWaitFilter())
 
     log = logging.getLogger("animedekho")
-    log.info("Starting AnimeDekho Bot (WZGram/MTProto)...")
+    core = get_cbcrypto_status()
+    log.info(
+        "Starting AnimeDekho Bot (%s %s / MTProto, cbcrypto=%s enabled=%s backend=%s)...",
+        FRAMEWORK_NAME,
+        FRAMEWORK_VERSION,
+        core["version"],
+        core["enabled"],
+        core["backend"],
+    )
     from utils.proxy import mtproto_proxy, safe_mtproto_proxy_label
     if mtproto_proxy():
-        log.info("Telegram proxy: %s", safe_mtproto_proxy_label())
+        log.info("Telegram proxy: %s (note: cbgram falls back to Python transfer path when proxied)", safe_mtproto_proxy_label())
 
     try:
         asyncio.run(async_main())

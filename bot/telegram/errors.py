@@ -1,6 +1,6 @@
-"""Telegram errors re-exporter from WZGram / Pyrogram."""
+"""Telegram errors re-exporter from CBGram / Pyrogram."""
 
 try:
-    from wzgram.errors import *
+    from cbgram.errors import *
 except ImportError:
     from pyrogram.errors import *

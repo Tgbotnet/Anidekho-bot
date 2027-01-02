@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 import html as htmlmod
 
-from bot.telegram import Client, filters, enums
+from bot.telegram import Client, filters, enums, get_max_concurrent_transmissions
 from bot.telegram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
 from utils.proxy import mtproto_proxy
 
@@ -225,6 +225,7 @@ class ChildBotManager:
             api_hash=settings.bot.api_hash,
             bot_token=token,
             in_memory=True,
+            max_concurrent_transmissions=get_max_concurrent_transmissions(16),
             proxy=mtproto_proxy(),
         )
 

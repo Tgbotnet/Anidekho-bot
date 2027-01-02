@@ -56,6 +56,14 @@ ENV DGT_GATE_BROWSER=auto
 ENV DGT_GATE_WAIT=42
 ENV DGT_GATE_TIMEOUT=150
 
+# CBGram / cbcrypto Rust transfer core + uvloop speed tunables
+ENV CBGRAM_RUST_CORE=1
+ENV CBGRAM_UVLOOP=1
+ENV CBGRAM_DL_ADAPTIVE=1
+ENV CBGRAM_DL_MAX_CONNECTIONS=8
+ENV CBGRAM_UPLOAD_POOL_BOT=20
+ENV CBGRAM_SOCKET_BUFFER=4194304
+
 # Run under a virtual display so the non-headless Chromium can start without a
 # real X server. Falls back to plain python if xvfb-run is unavailable.
 CMD ["sh", "-c", "xvfb-run -a --server-args='-screen 0 1366x768x24' python main.py || python main.py"]

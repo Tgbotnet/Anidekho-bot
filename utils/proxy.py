@@ -4,7 +4,7 @@
 the Telegram MTProto connection (``Client(proxy=...)``).  Every other outbound
 request (aiohttp, cloudscraper, Playwright, FFmpeg …) goes direct.
 
-Supported formats (all handled natively by WZGram/Pyrogram):
+Supported formats (all handled natively by CBGram/Pyrogram):
 
 * HTTP  — ``http://user:pass@host:port``
 * SOCKS5 — ``socks5://user:pass@host:port``
@@ -37,7 +37,7 @@ def _get_mtproto_proxy_raw() -> str:
 
 
 def mtproto_proxy() -> str | None:
-    """Return the proxy for Pyrogram/WZGram ``Client(proxy=...)``.
+    """Return the proxy for CBGram/Pyrogram ``Client(proxy=...)``.
 
     Supports HTTP, SOCKS5, and MTProto proxy URLs/links.
     Returns ``None`` when no proxy is configured (direct connection).

@@ -1,6 +1,6 @@
-"""Telegram types re-exporter from WZGram / Pyrogram."""
+"""Telegram types re-exporter from CBGram / Pyrogram."""
 
 try:
-    from wzgram.types import *
+    from cbgram.types import *
 except ImportError:
     from pyrogram.types import *

@@ -1,10 +1,10 @@
-"""Application factory — builds and configures the WZGram/Pyrogram bot."""
+"""Application factory — builds and configures the CBGram/Pyrogram bot."""
 
 import asyncio
 import logging
 import os
 
-from bot.telegram import Client
+from bot.telegram import Client, get_max_concurrent_transmissions
 
 from config.settings import settings
 
@@ -357,12 +357,9 @@ def create_app() -> Client:
         else ("data" if os.path.isdir("data") else ".")
     )
 
-    # Allow full concurrent MTProto transmissions (wzgram default is 16; was
+    # Allow full concurrent MTProto transmissions (CBGram default is 3; was
     # hard-throttled to 1 which capped upload throughput to ~3-4 MB/s).
-    try:
-        max_tx = max(1, int(os.environ.get("MTPROTO_MAX_CONCURRENT_TRANSMISSIONS", "16")))
-    except Exception:
-        max_tx = 16
+    max_tx = get_max_concurrent_transmissions(16)
 
     app = Client(
         "animedekho_bot",

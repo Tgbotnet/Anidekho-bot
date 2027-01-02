@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 from utils.proxy import aiohttp_proxy_kwargs, get_proxy_url, proxy_environment, should_bypass_proxy
-from bot.telegram import Client, enums
+from bot.telegram import Client, StopTransmission, enums
 from bot.telegram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 
 from api.models import Quality
@@ -438,15 +438,24 @@ async def aria2c_download(
         except Exception:
             pass
 
+    try:
+        aria2c_conns = max(1, min(16, int(os.environ.get("ARIA2C_CONNECTIONS", "16"))))
+    except Exception:
+        aria2c_conns = 16
+
     cmd = [
         "aria2c",
-        "--max-connection-per-server=16",
-        "--split=16",
+        f"--max-connection-per-server={aria2c_conns}",
+        f"--split={aria2c_conns}",
         "--min-split-size=1M",
         "--optimize-concurrent-downloads=true",
+        "--stream-piece-selector=geom",
+        "--enable-http-keep-alive=true",
+        "--disable-ipv6=true",
         "--disk-cache=64M",
         "--file-allocation=none",
         "--continue=true",
+        "--console-log-level=notice",
         "--summary-interval=1",
         "--allow-overwrite=true",
         "--auto-file-renaming=false",
@@ -463,7 +472,7 @@ async def aria2c_download(
         cmd.extend(["--all-proxy", get_proxy_url()])
 
     cmd.append(url)
-    log.info("Starting aria2c parallel download (16 connections): %s -> %s", url[:80], save_name)
+    log.info("Starting aria2c parallel download (%d connections): %s -> %s", aria2c_conns, url[:80], save_name)
 
     start_time = time.time()
     last_edit = [0.0]
@@ -475,7 +484,7 @@ async def aria2c_download(
             stderr=asyncio.subprocess.STDOUT,
             env=proxy_environment(),
         )
-        download_job_manager.attach_subprocess(job_id, proc)
+        download_job_manager.attach_process(job_id, proc)
 
         # Monitor stdout for progress
         while True:
@@ -485,37 +494,46 @@ async def aria2c_download(
                     proc.kill()
                 except Exception:
                     pass
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
                 return False
 
             line_bytes = await proc.stdout.readline()
             if not line_bytes:
                 break
 
-            line = line_bytes.decode("utf-8", errors="ignore").strip()
-            # Format: [#a20781 512KiB/1.3GiB(0%) CN:16 DL:1.1MiB ETA:19m45s]
-            m = re.search(r"\[#\w+\s+([^\s/]+)/([^\s(]+)\((\d+)%\)\s+CN:\d+\s+DL:([^\s]+)(?:\s+ETA:([^\s\]]+))?", line)
-            if m:
-                dl_str = m.group(1)
-                tot_str = m.group(2)
-                pct = float(m.group(3))
-                speed_str = m.group(4)
-                eta = m.group(5) or ""
+            raw_line = line_bytes.decode("utf-8", errors="ignore")
+            # aria2c can update progress inline with carriage returns (\r).
+            for seg in raw_line.split("\r"):
+                line = seg.strip()
+                if not line:
+                    continue
+                # Format: [#a20781 512KiB/1.3GiB(0%) CN:16 DL:1.1MiB ETA:19m45s]
+                m = re.search(r"\[#\w+\s+([^\s/]+)/([^\s(]+)\((\d+)%\)\s+CN:\d+\s+DL:([^\s]+)(?:\s+ETA:([^\s\]]+))?", line)
+                if m:
+                    dl_str = m.group(1)
+                    tot_str = m.group(2)
+                    pct = float(m.group(3))
+                    speed_str = m.group(4)
+                    eta = m.group(5) or ""
 
-                dl_bytes = _parse_size_bytes(dl_str)
-                tot_bytes = _parse_size_bytes(tot_str)
-                speed_bytes = _parse_size_bytes(speed_str)
-                elapsed = time.time() - start_time
+                    dl_bytes = _parse_size_bytes(dl_str)
+                    tot_bytes = _parse_size_bytes(tot_str)
+                    speed_bytes = _parse_size_bytes(speed_str)
+                    elapsed = time.time() - start_time
 
-                if progress_msg and dl_bytes > 50_000:
-                    await _update_progress(
-                        progress_msg,
-                        _download_progress_text(
-                            title, quality, pct, dl_bytes, elapsed, speed_bytes, eta=eta, total_bytes=tot_bytes
-                        ),
-                        last_edit,
-                        interval=3.0,
-                        job_id=job_id,
-                    )
+                    if progress_msg and dl_bytes > 50_000:
+                        await _update_progress(
+                            progress_msg,
+                            _download_progress_text(
+                                title, quality, pct, dl_bytes, elapsed, speed_bytes, eta=eta, total_bytes=tot_bytes
+                            ),
+                            last_edit,
+                            interval=3.0,
+                            job_id=job_id,
+                        )
 
         await proc.wait()
 
@@ -590,14 +608,15 @@ async def _parallel_range_download(
         f.truncate(total_bytes)
 
     async def _worker(start: int, end: int) -> None:
-        range_hdr = {"Range": f"bytes={start}-{end}"}
+        offset = start
         for attempt in range(3):
-            offset = start
+            if offset > end:
+                return
             try:
                 async with session.get(
                     url,
-                    headers=range_hdr if offset == start else {"Range": f"bytes={offset}-{end}"},
-                    read_bufsize=2 * 1024 * 1024,
+                    headers={"Range": f"bytes={offset}-{end}"},
+                    read_bufsize=4 * 1024 * 1024,
                     **aiohttp_proxy_kwargs(url),
                 ) as resp:
                     if resp.status not in (200, 206):
@@ -605,7 +624,7 @@ async def _parallel_range_download(
                     ctype = resp.headers.get("Content-Type", "").lower()
                     if any(bad in ctype for bad in ("text/html", "text/plain", "application/json")):
                         raise RuntimeError(f"non-media Content-Type '{ctype}'")
-                    if resp.status == 200 and start > 0:
+                    if resp.status == 200 and offset > 0:
                         raise RuntimeError("server ignored Range header")
                     with open(output_path, "r+b") as fh:
                         fh.seek(offset)
@@ -679,7 +698,11 @@ async def direct_http_download(
 
     try:
         timeout = aiohttp.ClientTimeout(total=1800, connect=30, sock_read=60)
-        connector = aiohttp.TCPConnector(limit=max(16, _DIRECT_HTTP_CONNECTIONS * 2), ttl_dns_cache=300)
+        connector = aiohttp.TCPConnector(
+            limit=max(16, _DIRECT_HTTP_CONNECTIONS * 2),
+            ttl_dns_cache=300,
+            enable_cleanup_closed=True,
+        )
         async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session:
             # Probe range support + total size so large files use parallel connections.
             if _DIRECT_HTTP_CONNECTIONS > 1:
@@ -833,6 +856,11 @@ async def n_m3u8dl_re_download(
                 except OSError:
                     pass
 
+        try:
+            m3u8_threads = max(4, min(64, int(os.environ.get("M3U8_THREAD_COUNT", "24"))))
+        except Exception:
+            m3u8_threads = 24
+
         cmd = [
             "N_m3u8DL-RE",
             *(["--custom-proxy", get_proxy_url()] if get_proxy_url() and not should_bypass_proxy(target_url) else []),
@@ -840,7 +868,7 @@ async def n_m3u8dl_re_download(
             "--save-dir", save_dir, "--save-name", stem,
             "--tmp-dir", str(job_temp_dir),
             "--del-after-done",
-            "--thread-count", "16",
+            "--thread-count", str(m3u8_threads),
             "--concurrent-download",
             "--download-retry-count", "5",
             "--binary-merge",
@@ -2365,7 +2393,7 @@ async def download_and_upload(
 
         async def _upload_progress(current: int, total: int):
             if download_job_manager.is_job_cancelled(job_id):
-                raise asyncio.CancelledError("Upload cancelled by user")
+                raise StopTransmission("Upload cancelled by user")
             if upload_start[0] == 0:
                 upload_start[0] = time.time()
                 upload_last_time[0] = time.time()
@@ -2469,6 +2497,8 @@ async def download_and_upload(
                             supports_streaming=True,
                             progress=_upload_progress,
                         )
+                    except StopTransmission:
+                        raise
                     except Exception:
                         dump_msg = await client.send_document(
                             chat_id=dump_channel_id,
@@ -2511,6 +2541,8 @@ async def download_and_upload(
                                 )
                         except Exception as mce:
                             log.warning("Delivery to mapped channel %s failed: %s", target_upload_chat, mce)
+            except StopTransmission:
+                raise
             except Exception as de:
                 log.warning("Dump channel upload failed, falling back to direct upload: %s", de)
 
@@ -2533,6 +2565,8 @@ async def download_and_upload(
                         progress=_upload_progress,
                         force_document=True,
                     )
+                except StopTransmission:
+                    raise
                 except Exception as te:
                     if thumb_path:
                         log.warning("Upload with thumb failed, retrying without thumb: %s", te)
@@ -2562,6 +2596,8 @@ async def download_and_upload(
                         supports_streaming=True,
                         progress=_upload_progress,
                     )
+                except StopTransmission:
+                    raise
                 except Exception:
                     sent_msg = await client.send_document(
                         chat_id=direct_upload_target,
@@ -2640,6 +2676,17 @@ async def download_and_upload(
             _done_text(title, quality, file_size, total_time),
             parse_mode=enums.ParseMode.HTML)
         return True, sent_msg
+
+    except StopTransmission:
+        log.info("Upload cancelled by user for %s", title)
+        try:
+            await progress_msg.edit_text(
+                f"✕  <b>CANCELLED</b>\n\n<b>{title}</b>\n<i>Upload cancelled by user.</i>",
+                parse_mode=enums.ParseMode.HTML,
+            )
+        except Exception:
+            pass
+        return False, None
 
     except Exception as e:
         log.exception("Download/upload error for %s", title)

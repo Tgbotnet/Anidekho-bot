@@ -1,6 +1,6 @@
-"""Telegram handlers re-exporter from WZGram / Pyrogram."""
+"""Telegram handlers re-exporter from CBGram / Pyrogram."""
 
 try:
-    from wzgram.handlers import *
+    from cbgram.handlers import *
 except ImportError:
     from pyrogram.handlers import *
